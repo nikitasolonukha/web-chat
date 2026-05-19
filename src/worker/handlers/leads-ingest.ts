@@ -36,6 +36,31 @@ export async function generateLeadIngestDraft(
     try {
       await storage.logDebug('leads_ingest_rag_error', String((e as { message?: string })?.message ?? e));
     } catch {
+      /* ignore */
+    }
+  }
+  let ruDraft = await resolveLeadRuDraft(env, storage, items, [], ragSnips);
+  if (!ruDraft || ruDraft.trim().length < 5) {
+    ruDraft = buildLeadSafeFallbackRu();
+  }
+  const clientReply =
+    targetLang === 'ru'
+      ? ruDraft
+      : await translateFromRussian(env, ruDraft, targetLang, leadText, 'lead');
+  return { ru: ruDraft, client: clientReply };
+}
+
+function jsonResponse(obj: object, status = 200): Response {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+  });
+}
+
+const ANON_STATUS_TEXT =
+  'Автор скрыл аккаунт. Написать напрямую невозможно.\nРаботать вручную — перейти по ссылке и ответить в чате.';
+
+/** Telegram forum topic name: keep ≤ 64 chars. Sanitize colons for display. */
 const ANON_TOPIC_TITLE_MAX = 64;
 const ANON_TOPIC_PREFIX = '⚠️ ANON • ';
 
@@ -61,6 +86,16 @@ function normalizeLeadAccessHash(input: unknown): string | undefined {
   return cleaned;
 }
 
+/** Row key in `conversations` / messages: separate topic per @username in a project when username is known. */
+function buildLeadStorageUserId(projectId: string, telegramPeerId: string, username?: string): string {
+  const u = normalizeLeadUsername(username);
+  if (u) {
+    return `lead_u:${projectId}:${u.toLowerCase()}`;
+  }
+  return telegramPeerId;
+}
+
+/** Worker may send a precomputed key (`lead_u:` / `lead_n:` / `lead_f:`) from collector-stable parse. */
 function resolveLeadStorageUserId(projectId: string, bodyUserId: string, sourceMetaUsername?: string): string {
   const id = String(bodyUserId || '').trim();
   if (/^lead_[unf]:/.test(id)) {
@@ -69,6 +104,32 @@ function resolveLeadStorageUserId(projectId: string, bodyUserId: string, sourceM
   return buildLeadStorageUserId(projectId, id, sourceMetaUsername);
 }
 
+/** Numeric Telegram peer for MTProto meta; omit when only username-based / synthetic identity. */
+function resolveTelegramPeerForMeta(body: Record<string, unknown>, bodyUserId: string): string | undefined {
+  const explicit = body?.telegram_user_id ?? body?.telegram_peer_id;
+  if (explicit != null && String(explicit).trim() !== '') {
+    const s = String(explicit).trim();
+    if (/^-?\d+$/.test(s)) {
+      return s;
+    }
+  }
+  const raw = String(bodyUserId || '').trim();
+  if (/^-?\d+$/.test(raw)) {
+    return raw;
+  }
+  return undefined;
+}
+
+function pickString(...values: unknown[]): string | undefined {
+  for (const v of values) {
+    if (v == null) continue;
+    const s = String(v).trim();
+    if (s) return s;
+  }
+  return undefined;
+}
+
+/** Forum topic id in the collector chat; required for sendMessage reply in forum supergroups. */
 function pickCollectorMessageThreadId(meta: Record<string, unknown>): number | undefined {
   const raw = meta.collector_message_thread_id ?? meta.message_thread_id;
   if (raw == null) return undefined;
@@ -426,7 +487,7 @@ export async function handleLeadsIngest(request: Request, env: Env): Promise<Res
     try {
       await storage.logDebug('leads_ingest_error', message);
     } catch {
-      
+      // ignore
     }
     return jsonResponse({ status: 'error', message }, 200);
   }
@@ -565,7 +626,7 @@ export async function handleLeadsIngestAnon(request: Request, env: Env): Promise
     try {
       await storage.logDebug('leads_ingest_anon_error', message);
     } catch {
-      
+      // ignore
     }
     return jsonResponse({ status: 'error', message }, 200);
   }

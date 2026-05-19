@@ -20,9 +20,30 @@ export class TelegramApi {
   private baseUrl: string;
 
   constructor(token: string) {
-    this.baseUrl = `https:
+    this.baseUrl = `https://api.telegram.org/bot${token}`;
   }
 
+  /** POST to Telegram API; on 429 Too Many Requests, wait retry_after and retry up to MAX_429_RETRIES times. */
+  private async postWith429Retry(
+    endpoint: string,
+    body: Record<string, unknown>,
+    retriesLeft: number = MAX_429_RETRIES
+  ): Promise<Response> {
+    const url = endpoint.startsWith('http') ? endpoint : `${this.baseUrl}/${endpoint}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 429 && retriesLeft > 0) {
+      let waitSec = DEFAULT_429_RETRY_AFTER_SEC;
+      try {
+        const err = await res.json() as { parameters?: { retry_after?: number } };
+        if (err?.parameters?.retry_after != null) {
+          waitSec = Math.min(Math.max(1, err.parameters.retry_after), 60);
+        }
+      } catch {
+        /* use default */
       }
       console.warn(`Telegram API 429 Too Many Requests; waiting ${waitSec}s before retry (${retriesLeft} left)`);
       await new Promise((r) => setTimeout(r, waitSec * 1000));
@@ -45,17 +66,17 @@ export class TelegramApi {
       reply_to_message_id: opts?.replyTo,
     };
 
-    
+    // Only set parse_mode if explicitly provided (or default to HTML if not business message)
     if (opts?.parseMode !== undefined) {
       if (opts.parseMode) {
         body.parse_mode = opts.parseMode;
       }
-      
+      // If parseMode is explicitly undefined/null, don't set it
     } else if (!opts?.businessConnectionId) {
-      
+      // Default to HTML for non-business messages
       body.parse_mode = "HTML";
     }
-    
+    // For business messages without explicit parseMode, don't set parse_mode (plain text)
 
     if (opts?.businessConnectionId) {
       body.business_connection_id = opts.businessConnectionId;
@@ -87,12 +108,12 @@ export class TelegramApi {
     
     console.log(`[DEBUG] Sending Business Reply to ${clientChatId} (Connection: ${businessConnectionId || 'none'})`);
     
-    
+    // Экранируем HTML для безопасной отправки клиенту
     const safeText = escapeHtml(text);
     
     return this.sendMessage(clientChatId, safeText, {
       businessConnectionId: businessConnectionId,
-      parseMode: "HTML" 
+      parseMode: "HTML" // Явно указываем HTML, так как текст уже экранирован
     });
   }
 
@@ -110,17 +131,17 @@ export class TelegramApi {
       text: truncatedText,
     };
 
-    
+    // Only set parse_mode if explicitly provided (or default to HTML if not business message)
     if (opts?.parseMode !== undefined) {
       if (opts.parseMode) {
         body.parse_mode = opts.parseMode;
       }
-      
+      // If parseMode is explicitly undefined/null, don't set it
     } else if (!opts?.businessConnectionId) {
-      
+      // Default to HTML for non-business messages
       body.parse_mode = "HTML";
     }
-    
+    // For business messages without explicit parseMode, don't set parse_mode (plain text)
 
     if (opts?.threadId) {
       body.message_thread_id = opts.threadId;
@@ -322,7 +343,7 @@ export class TelegramApi {
     if (!res.ok) {
       const desc = String(data?.description ?? '');
       if (/query is too old|query id is invalid|response timeout expired/i.test(desc)) {
-        
+        // Callback answer is best-effort: if Telegram expired this query, main flow must continue.
         return null;
       }
       console.error('Telegram API Error (answerCallbackQuery):', data);

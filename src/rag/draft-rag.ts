@@ -5,6 +5,11 @@ import { searchRag, type SearchSnippet } from './search';
 import { matchQa, type QaScope } from '../qa/match';
 import type { UnifiedDraftItem } from './prompts';
 
+/**
+ * RAG (AutoRAG index per scope) + D1 operator_turns / qa_items fallback.
+ * - Search with aggregatedRu; if client wrote in EN, also search with aggregatedOriginal and merge.
+ * - If no RAG results, run matchQa (scoped) and inject matched Q/A as snippet.
+ */
 export async function getRagSnippetsForDraft(
   env: Env,
   storage: StorageClient,
@@ -34,3 +39,26 @@ export async function getRagSnippetsForDraft(
       try {
         await storage.logDebug('rag_plus_qa_error', String((e as { message?: string })?.message ?? e));
       } catch {
+        /* ignore */
+      }
+    }
+    logError(env, 'rag', 'RAG_SEARCH_ERROR', e, null).catch(() => {});
+  }
+  if (snips.length === 0) {
+    const qaMessage = (lastLang === 'ru' ? aggregatedRu : aggregatedOriginal) || aggregatedRu;
+    if (qaMessage.length >= 3) {
+      const qaLang = lastLang === 'ru' ? 'ru' : 'en';
+      const match = await matchQa(env.DB, qaMessage, qaLang, 0.55, qaScope);
+      if (match.matched) {
+        snips = [
+          {
+            text: `Q: ${match.question}\nA: ${match.answer}`,
+            source: 'qa_fallback',
+            score: match.score,
+          },
+        ];
+      }
+    }
+  }
+  return snips;
+}

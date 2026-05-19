@@ -1,4 +1,4 @@
-import { Env, MessageBatch } from '../domain/types';
+﻿import { Env, MessageBatch } from '../domain/types';
 import { handleTelegramWebhook } from './handlers/webhook';
 import { handleAsk } from './handlers/ask';
 import { handleRatingQueue } from './handlers/rating-queue';
@@ -19,6 +19,7 @@ export interface ExecutionContext {
   passThroughOnException(): void;
 }
 
+
 function jsonResponse(obj: any, status = 200) {
   return new Response(JSON.stringify(obj), {
     status,
@@ -38,25 +39,12 @@ function parseBearerToken(authHeader: string | null): string {
 
 function splitJsonl(text: string): string[] {
   if (!text) return [];
-  
+  // remove UTF-8 BOM if present
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   return text
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
-}
-
-function isOriginAllowed(origin: string, allowed: string[]): boolean {
-  if (!origin) return false;
-  for (const rule of allowed) {
-    if (!rule) continue;
-    if (rule === origin) return true;
-    if (rule.startsWith('*.')) {
-      const suffix = rule.slice(1); 
-      if (origin.endsWith(suffix)) return true;
-    }
-  }
-  return false;
 }
 
 function getWebchatCorsHeaders(request: Request, env: Env): Record<string, string> {
@@ -74,7 +62,7 @@ function getWebchatCorsHeaders(request: Request, env: Env): Record<string, strin
       vary: 'origin',
     };
   }
-  const allowOrigin = isOriginAllowed(origin, allowed) ? origin : allowed[0];
+  const allowOrigin = allowed.includes(origin) ? origin : allowed[0];
   return {
     'access-control-allow-origin': allowOrigin,
     'access-control-allow-methods': 'GET,POST,OPTIONS',
@@ -100,17 +88,17 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
-    
+    // webchat CORS preflight
     if (url.pathname.startsWith('/api/webchat/') && request.method === 'OPTIONS') {
       return handleWebchatOptions(request, env);
     }
 
-    
+    // 1) health
     if (url.pathname === '/health') {
       return new Response('ok');
     }
 
-    
+    // 2) telegram webhook
     if (url.pathname === '/webhook' && request.method === 'POST') {
       const contentType = request.headers.get('content-type');
       if (!contentType?.includes('application/json')) {
@@ -125,27 +113,27 @@ export default {
             endpoint: '/webhook',
           });
         } catch {
-          
+          // ignore
         }
         return new Response('OK', { status: 200 });
       }
     }
 
-    
+    // 3) debug ping
     if (url.pathname === '/debug/ping' && request.method === 'GET') {
       const storage = new StorageClient(env.DB);
       await storage.logDebug('ping', 'manual ping');
       return jsonResponse({ ok: true });
     }
 
-    
+    // 4) debug recent
     if (url.pathname === '/debug/recent' && request.method === 'GET') {
       const storage = new StorageClient(env.DB);
       const events = await storage.getDebugRecent(50);
       return jsonResponse({ ok: true, events });
     }
 
-    
+    // 4.5) debug lastDraft - get last draft details for a ticket/topic
     if (url.pathname === '/debug/lastDraft' && request.method === 'GET') {
       const ticketParam = url.searchParams.get('ticket');
       const topicId = ticketParam ? parseInt(ticketParam, 10) : null;
@@ -161,7 +149,7 @@ export default {
         return jsonResponse({ ok: false, error: 'No draft found for this ticket', topicId }, 404);
       }
 
-      
+      // Get recent LLM logs for this conversation
       const allEvents = await storage.getDebugRecent(200);
       const relevantEvents = allEvents.filter(e => {
         try {
@@ -174,7 +162,7 @@ export default {
         }
       });
 
-      
+      // Find prompt and raw/parsed logs (most recent)
       let promptLog: any = null;
       let rawLog: any = null;
       let parsedLog: any = null;
@@ -198,7 +186,7 @@ export default {
         }
       }
 
-      
+      // Also search for prompt in llm_prompt events
       if (!promptLog) {
         for (const event of relevantEvents) {
           if (event.event === 'llm_prompt') {
@@ -236,7 +224,7 @@ export default {
       });
     }
 
-    
+    // 5) ingest (protected, legacy chunks ingestion)
     if (url.pathname === '/ingest' && request.method === 'POST') {
       const token = parseBearerToken(request.headers.get('authorization'));
       if (!env.INGEST_TOKEN || token !== env.INGEST_TOKEN) return unauthorized();
@@ -341,7 +329,7 @@ export default {
       return jsonResponse({ inserted, skipped, errors, received: lines.length, errorSamples });
     }
 
-    
+    // 6) leads ingest (protected)
     if (url.pathname === '/api/leads/ingest' && request.method === 'POST') {
       const token = parseBearerToken(request.headers.get('authorization'));
       if (!env.LEADS_INGEST_TOKEN || token !== env.LEADS_INGEST_TOKEN) {
@@ -350,7 +338,7 @@ export default {
       return handleLeadsIngest(request, env);
     }
 
-    
+    // 6b) leads ingest-anon (same Bearer token, anonymous leads)
     if (url.pathname === '/api/leads/ingest-anon' && request.method === 'POST') {
       const token = parseBearerToken(request.headers.get('authorization'));
       if (!env.LEADS_INGEST_TOKEN || token !== env.LEADS_INGEST_TOKEN) {
@@ -359,12 +347,12 @@ export default {
       return handleLeadsIngestAnon(request, env);
     }
 
-    
+    // 7) ask (AI Search + LLM)
     if (url.pathname === '/ask' && request.method === 'POST') {
       return handleAsk(request, env);
     }
 
-    
+    // 8) webchat namespace
     if (url.pathname === '/api/webchat/init' && request.method === 'POST') {
       try {
         return await handleWebchatInit(request, env);
@@ -383,7 +371,7 @@ export default {
     }
     if (url.pathname === '/api/webchat/send' && request.method === 'POST') {
       try {
-          return await handleWebchatSend(request, env, ctx);
+        return await handleWebchatSend(request, env);
       } catch (err: any) {
         console.error('[WEBCHAT] send failed:', err);
         return webchatErrorResponse(request, env, 500, 'webchat_send_failed', String(err?.message ?? err));
@@ -418,7 +406,7 @@ export default {
           batchSize: batch.messages.length,
         });
       } catch {
-       
+        // ignore
       }
       throw err;
     }

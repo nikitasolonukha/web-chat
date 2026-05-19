@@ -3,6 +3,9 @@ import { ParsedUpdate } from '../domain/types';
 
 export type AttachmentType = 'photo' | 'document' | 'video' | 'voice' | 'audio' | 'sticker' | 'animation' | 'video_note';
 
+/**
+ * Extract text and attachment info from Telegram message
+ */
 function extractMessageContent(msg: any): {
   text: string;
   hasAttachment: boolean;
@@ -63,7 +66,7 @@ export function parseUpdate(update: any): ParsedUpdate {
     const msg = update.business_message;
     const content = extractMessageContent(msg);
     
-    
+    // If attachment without text - special kind
     if (content.hasAttachment && !content.text) {
       return {
         kind: 'client_attachment_without_text',
@@ -120,7 +123,7 @@ export function parseUpdate(update: any): ParsedUpdate {
     };
   }
   
-  
+  // Handle regular edited_message (non-business)
   if (update.edited_message && update.edited_message.chat.type === 'private') {
     const msg = update.edited_message;
     const content = extractMessageContent(msg);
@@ -141,11 +144,11 @@ export function parseUpdate(update: any): ParsedUpdate {
     };
   }
 
-  
+  // Handle callback_query (button clicks) - MUST be checked before other message types
   if (update.callback_query) {
     const cb = update.callback_query;
     const msg = cb.message;
-    
+    // Handle callback_query in topic (forum thread)
     if (msg && msg.message_thread_id) {
       return {
         kind: 'callback_query',
@@ -157,7 +160,7 @@ export function parseUpdate(update: any): ParsedUpdate {
         fromUserId: String(cb.from.id),
       };
     }
-    
+    // Handle callback_query outside topic (fallback, but should not happen)
     if (msg) {
       return {
         kind: 'callback_query',
@@ -171,7 +174,7 @@ export function parseUpdate(update: any): ParsedUpdate {
     }
   }
 
-  
+  // Handle messages in topic (support commands or admin edit mode)
   if (update.message && update.message.message_thread_id) {
     const msg = update.message;
     const cmdText = msg.text || '';
@@ -205,7 +208,7 @@ export function parseUpdate(update: any): ParsedUpdate {
     const msg = update.message;
     const content = extractMessageContent(msg);
     
-    
+    // If attachment without text - special kind
     if (content.hasAttachment && !content.text) {
       return {
         kind: 'client_attachment_without_text',

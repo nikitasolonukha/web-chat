@@ -1,9 +1,14 @@
+/**
+ * Logging to D1 + optional Telegram channel.
+ * Errors/warns: log to D1, optionally send to TG (with anti-spam).
+ * Heartbeat: scheduled status report.
+ */
 
 import type { Env } from '../domain/types';
 import { StorageClient } from '../storage/d1';
 import { escapeHtml } from '../telegram/api';
 
-const DEDUP_WINDOW_MS = 10 * 60 * 1000; 
+const DEDUP_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const META_MAX_LEN = 800;
 const STACK_MAX_LEN = 1400;
 const MESSAGE_MAX_LEN = 500;
@@ -39,12 +44,51 @@ export function getLogConfig(env: Env): LogConfig {
   };
 }
 
+/** Normalize error message for fingerprint: remove numbers, UUIDs, etc. */
+export function normalizeForFingerprint(text: string): string {
+  if (!text || typeof text !== 'string') return '';
+  let s = text
+    .replace(/\b\d{5,}\b/g, 'N')
+    .replace(/\b\d{4}-\d{4}-\d{4}-\d{4}-\d{4}\b/g, 'UUID')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, 'UUID')
+    .replace(/\b\d+\b/g, '0')
+    .slice(0, 300);
+  return s;
+}
+
+function simpleHash(str: string): string {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) {
+    h = (h << 5) - h + str.charCodeAt(i);
+    h = h & 0x7fffffff;
+  }
+  return 'h' + Math.abs(h).toString(36);
+}
+
+export function buildFingerprint(
+  source: string,
+  event: string,
+  message: string,
+  extra?: string
+): string {
+  const normalized = normalizeForFingerprint(message);
+  const base = `${source}|${event}|${normalized}${extra ? '|' + extra : ''}`;
+  return simpleHash(base);
+}
+
+function truncateSafe(text: string, maxLen: number): string {
+  if (!text) return '';
+  const s = String(text);
+  return s.length <= maxLen ? s : s.slice(0, maxLen - 3) + '...';
+}
+
+/** Send raw text to TG log channel via Bot API */
 async function sendToTelegramChannel(
   botToken: string,
   channelId: string,
   text: string
 ): Promise<boolean> {
-  const url = `https:
+  const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
   const body = {
     chat_id: channelId,
     text: truncateSafe(text, 4096),
@@ -120,6 +164,9 @@ function formatErrorMessage(
   return out;
 }
 
+/**
+ * Log an error or warning. Always writes to D1. Optionally sends to TG (with anti-spam).
+ */
 export async function logEvent(
   env: Env,
   level: 'error' | 'warn',
@@ -183,11 +230,25 @@ export async function logEvent(
       const storage = new StorageClient(env.DB);
       await storage.updateLogEventSentToTg(logId);
     } catch {
-      
+      // ignore
     }
   }
 }
 
+/** Convenience: log error from exception */
+export async function logError(
+  env: Env,
+  source: string,
+  event: string,
+  err: unknown,
+  meta?: Record<string, unknown> | null
+): Promise<void> {
+  const message = err instanceof Error ? err.message : String(err);
+  const stack = err instanceof Error ? err.stack : undefined;
+  await logEvent(env, 'error', source, event, message, meta, stack);
+}
+
+/** Sanitize client text: max 120 chars, no full PII */
 export function sanitizeClientText(text: string | null | undefined): string {
   if (text == null) return '';
   const s = String(text).trim();
@@ -205,6 +266,10 @@ export interface R2LearnSyncStats {
   putErrors: number;
 }
 
+/**
+ * D1 log_events (info) + optional Telegram when sync did something or errors.
+ * LOG_R2_LEARN_ENABLED=0 disables; LOG_R2_LEARN_TO_TG=0 skips TG only.
+ */
 export async function logR2LearnSyncResult(env: Env, stats: R2LearnSyncStats): Promise<void> {
   if ((env.LOG_R2_LEARN_ENABLED ?? '1') === '0') {
     console.log('[R2_LEARN] logging disabled', stats);
@@ -255,6 +320,9 @@ ${errLine}<b>Time:</b> ${nowStr}`;
   await sendToTelegramChannel(config.botToken, config.channelId, body);
 }
 
+/**
+ * Run heartbeat: send status to TG channel if enabled and period elapsed.
+ */
 export async function runHeartbeat(env: Env): Promise<void> {
   const config = getLogConfig(env);
   if (!config.heartbeatEnabled || !config.channelId || !config.botToken) {
@@ -298,3 +366,47 @@ export async function runHeartbeat(env: Env): Promise<void> {
     const storage = new StorageClient(env.DB);
     r2Pending = await storage.countPendingOperatorTurnsByScope();
   } catch {
+    /* ignore */
+  }
+
+  const version = env.WORKER_VERSION ?? 'unknown';
+  const nowStr = formatMoscowTime();
+  const r2Line = `\n<b>R2 learn queue:</b> support <code>${r2Pending.support}</code> · lead <code>${r2Pending.lead}</code> · total <code>${r2Pending.total}</code>`;
+
+  let text: string;
+  if (errorsCount === 0 && warnsCount === 0) {
+    text = `✅ <b>Support System OK</b>
+<b>Window:</b> last ${config.heartbeatHours}h
+<b>Errors:</b> <code>0</code>   <b>Warnings:</b> <code>0</code>
+<b>Version:</b> <code>${escapeHtml(version)}</code>${r2Line}
+<b>Time:</b> ${nowStr}`;
+  } else {
+    let errList = '';
+    if (lastErrors.length > 0) {
+      errList =
+        '\n\n<b>Last errors:</b>\n' +
+        lastErrors
+          .map(
+            (e, i) =>
+              `${i + 1}) <code>${escapeHtml(e.event)}</code> — ${escapeHtml(truncateSafe(e.message, 80))}`
+          )
+          .join('\n');
+    }
+    text = `🟡 <b>Support System Degraded</b>
+<b>Window:</b> last ${config.heartbeatHours}h
+<b>Errors:</b> <code>${errorsCount}</code>   <b>Warnings:</b> <code>${warnsCount}</code>${errList}
+
+<b>Version:</b> <code>${escapeHtml(version)}</code>${r2Line}
+<b>Time:</b> ${nowStr}`;
+  }
+
+  const sent = await sendToTelegramChannel(config.botToken, config.channelId, text);
+  if (sent) {
+    try {
+      const storage = new StorageClient(env.DB);
+      await storage.updateHeartbeatState(now);
+    } catch {
+      // ignore
+    }
+  }
+}

@@ -37,7 +37,7 @@ export async function searchRag(
     const autoragName = resolveAutoragName(env, ragScope);
     console.log(`[RAG] Searching with AutoRAG name: ${autoragName}, scope=${ragScope ?? 'default'}, query: ${query.slice(0, 50)}`);
     
-    
+    // Use AutoRAG search via Workers AI
     const result = await env.AI.autorag(autoragName).search({
       query: query.trim(),
       limit: Math.min(topK, MAX_CHUNKS),
@@ -45,8 +45,8 @@ export async function searchRag(
 
     console.log(`[RAG] AutoRAG result:`, JSON.stringify(result).slice(0, 500));
 
-    
-    
+    // Parse results - AutoRAG returns results in format:
+    // { results: [{ text: string, metadata?: { source?: string }, score?: number }] }
     const results = (result as any)?.results || (result as any)?.matches || (result as any)?.data || [];
     console.log(`[RAG] Parsed results count: ${results.length}`);
     
@@ -57,7 +57,7 @@ export async function searchRag(
         const source = item.metadata?.source || item.source || item.chunk?.metadata?.source || undefined;
         const score = typeof item.score === "number" ? item.score : (typeof item.chunk?.score === "number" ? item.chunk.score : undefined);
 
-        
+        // Truncate long snippets
         if (text.length > MAX_SNIPPET_LENGTH) {
           text = text.slice(0, MAX_SNIPPET_LENGTH - 3) + "...";
         }
@@ -66,14 +66,14 @@ export async function searchRag(
       })
       .filter((s: SearchSnippet) => s.text.length > 0);
 
-    
-    
+    // Filter by relevance score >= 0.7 and prioritize best match
+    // If score is undefined, include it (may be from different search backend)
     const relevantSnippets = snippets.filter(s => s.score === undefined || s.score >= 0.7);
     
-    
+    // If we have relevant snippets with scores, prioritize best match (highest score first)
     if (relevantSnippets.length > 0 && relevantSnippets.some(s => s.score !== undefined)) {
       snippets = relevantSnippets.sort((a, b) => {
-        
+        // Put snippets with scores first, sorted by score descending
         if (a.score !== undefined && b.score !== undefined) {
           return b.score - a.score;
         }
@@ -82,10 +82,10 @@ export async function searchRag(
         return 0;
       }).slice(0, MAX_CHUNKS);
     } else if (relevantSnippets.length > 0) {
-      
+      // Use relevant snippets even if no scores
       snippets = relevantSnippets.slice(0, MAX_CHUNKS);
     } else {
-      
+      // If no relevant snippets with score >= 0.7, still use top results but they'll be marked as low relevance in prompt
       snippets = snippets.slice(0, MAX_CHUNKS);
     }
 

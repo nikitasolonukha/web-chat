@@ -1,4 +1,4 @@
-
+// src/worker/handlers/ask.ts
 import { Env } from '../../domain/types';
 import { searchRag } from '../../rag/search';
 import { generateDraft, type BilingualDraft, MAX_DRAFT_LENGTH, translateToRussian } from '../../rag/llm';
@@ -30,7 +30,7 @@ export async function handleAsk(request: Request, env: Env): Promise<Response> {
 
   let raw = '';
   try {
-    raw = await request.text(); 
+    raw = await request.text(); // читаем ОДИН раз
   } catch (e: any) {
     return json({ ok: false, error: 'bad body', details: String(e?.message ?? e) }, 400);
   }
@@ -55,14 +55,14 @@ export async function handleAsk(request: Request, env: Env): Promise<Response> {
   try {
     const storage = new StorageClient(env.DB);
     
-    
+    // QA-gating: check if message matches QA before calling RAG/LLM
     let draft: BilingualDraft;
     let qaMatched = false;
     
-    
+    // Detect client language for QA matching
     const clientLang = detectClientLang(query);
     
-    
+    // Try to match against QA database
     const qaMatch = await matchQa(env.DB, query, clientLang, 0.70);
     
     if (qaMatch.matched) {
@@ -74,8 +74,8 @@ export async function handleAsk(request: Request, env: Env): Promise<Response> {
         question_preview: query.slice(0, 50)
       }));
       
-      
-      
+      // Use QA answer for client language
+      // Always translate to Russian using LLM
       const ruAnswer = await translateToRussian(env, qaMatch.answer);
       
       draft = {
@@ -86,11 +86,11 @@ export async function handleAsk(request: Request, env: Env): Promise<Response> {
     } else {
       await storage.logDebug('ask_qa_miss', `lang=${clientLang}, text=${query.slice(0, 50)}`);
       
-      
-      
+      // If QA didn't match, proceed with normal RAG/LLM flow
+      // AI Search/AutoRAG
       const snippets = await searchRag(env, query, 5);
       
-      
+      // Generate answer using LLM
       const prompt = buildPrompt({
         clientText: query,
         dialogMessages: [],
@@ -102,7 +102,7 @@ export async function handleAsk(request: Request, env: Env): Promise<Response> {
       return json({
         ok: true,
         query,
-        answer: draft.client, 
+        answer: draft.client, // Return client version for API compatibility
         ru: draft.ru,
         client: draft.client,
         lang: draft.lang,
@@ -115,11 +115,11 @@ export async function handleAsk(request: Request, env: Env): Promise<Response> {
       });
     }
 
-    
+    // Return QA-matched response
     return json({
       ok: true,
       query,
-      answer: draft.client, 
+      answer: draft.client, // Return client version for API compatibility
       ru: draft.ru,
       client: draft.client,
       lang: draft.lang,

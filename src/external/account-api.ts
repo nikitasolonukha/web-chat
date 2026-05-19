@@ -18,6 +18,10 @@ function normalizeUsername(input?: string): string | undefined {
   return cleaned;
 }
 
+/**
+ * Send a text message to the user in a private chat (used for leads).
+ * New transport: internal MTProto HTTP service (account-based send, not Bot API).
+ */
 export async function sendAccountMessage(
   env: Env,
   user_id: string,
@@ -75,7 +79,7 @@ export async function sendAccountMessage(
       try {
         errorPayload = await res.json();
       } catch {
-        
+        // ignore JSON parse errors
       }
       const desc =
         (errorPayload && (errorPayload.error || errorPayload.message)) ||

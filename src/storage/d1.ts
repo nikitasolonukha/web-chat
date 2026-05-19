@@ -17,29 +17,11 @@ export class StorageClient {
       .bind(topicId)
       .first<Conversation>();
     
-    
+    // Ensure is_editing is properly typed (SQLite returns 0/1, we need to normalize)
     if (result) {
       result.is_editing = result.is_editing === 1 ? 1 : 0;
     }
     
-    return result;
-  }
-
-  async findWebConversationByConversationId(conversationId: string): Promise<Conversation | null> {
-    const result = await this.db
-      .prepare(`
-        SELECT * FROM conversations
-        WHERE user_id LIKE ?
-        ORDER BY last_activity DESC
-        LIMIT 1
-      `)
-      .bind(`web:%:${conversationId}`)
-      .first<Conversation>();
-
-    if (result) {
-      result.is_editing = result.is_editing === 1 ? 1 : 0;
-    }
-
     return result;
   }
 
@@ -56,7 +38,7 @@ export class StorageClient {
         .bind(userId, supergroupId, topicId, lastActivity)
         .run();
     } catch (err: any) {
-      
+      // Fallback if is_editing column doesn't exist
       if (err?.message?.includes('no such column: is_editing')) {
         await this.db
           .prepare(`
@@ -74,6 +56,9 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Update conversation context fields (last_client_text, last_client_lang, conversation_summary, intent)
+   */
   async updateConversationContext(
     userId: string,
     lastClientText: string | null,
@@ -91,7 +76,7 @@ export class StorageClient {
         .bind(lastClientText, lastClientLang, conversationSummary, intent, userId)
         .run();
     } catch (err: any) {
-      
+      // If columns don't exist, migration not applied yet - silently skip
       if (err?.message?.includes('no such column')) {
         console.warn('Conversation context columns not found, migration 007_conversation_context.sql may not be applied');
         return;
@@ -129,7 +114,7 @@ export class StorageClient {
     }
   }
 
-  
+  // Lead state methods (separate from support state)
   
   async getLeadState(userId: string): Promise<{
     lead_supergroup_id?: string | null;
@@ -266,7 +251,7 @@ export class StorageClient {
     }
   }
   
-  
+  // Fallback method to check edit mode if column doesn't exist
   async isInEditMode(topicId: number): Promise<boolean> {
     try {
       const result = await this.db
@@ -276,7 +261,7 @@ export class StorageClient {
       
       return result?.is_editing === 1;
     } catch {
-      
+      // Column doesn't exist - not in edit mode
       return false;
     }
   }
@@ -284,19 +269,19 @@ export class StorageClient {
   async closeConversation(topicId: number): Promise<{ alreadyScheduled: boolean }> {
     const now = Date.now();
     try {
-      
-      
+      // Check if rating is already scheduled/sent to prevent duplicates
+      // But allow re-scheduling if closed_at is old (more than 1 hour ago) - user might have reopened and closed again
       const conv = await this.getConversationByTopic(topicId);
       if (conv) {
         const oneHourAgo = now - (60 * 60 * 1000);
         const wasClosedRecently = conv.closed_at && conv.closed_at > oneHourAgo;
         const ratingAlreadyHandled = conv.rating_status === 'scheduled' || conv.rating_status === 'sent' || conv.rating_status === 'rated';
         
-        
+        // If rating already handled AND was closed recently, don't schedule again
         if (ratingAlreadyHandled && wasClosedRecently) {
           return { alreadyScheduled: true };
         }
-        
+        // Otherwise, allow scheduling (either not handled, or old close - allow rescheduling)
       }
 
       await this.db
@@ -305,7 +290,7 @@ export class StorageClient {
         .run();
       return { alreadyScheduled: false };
     } catch (err: any) {
-      
+      // If columns don't exist, try with just status
       if (err?.message?.includes('no such column')) {
         try {
           await this.db
@@ -314,7 +299,7 @@ export class StorageClient {
             .run();
           return { alreadyScheduled: false };
         } catch (e: any) {
-          
+          // If closed_at doesn't exist either, just update status
           await this.db
             .prepare("UPDATE conversations SET status = 'closed' WHERE topic_id = ?")
             .bind(topicId)
@@ -328,13 +313,13 @@ export class StorageClient {
 
   async reopenConversation(topicId: number) {
     try {
-      
+      // Reset status to active and clear rating_status so rating can be sent again if dialog is closed later
       await this.db
         .prepare("UPDATE conversations SET status = 'active', rating_status = NULL, closed_at = NULL WHERE topic_id = ?")
         .bind(topicId)
         .run();
     } catch (err: any) {
-      
+      // If columns don't exist, try with just status
       if (err?.message?.includes('no such column')) {
         try {
           await this.db
@@ -354,6 +339,64 @@ export class StorageClient {
     }
   }
 
+  /** Returns messages.id of inserted row, or false if duplicate. */
+  async appendMessage(userId: string, role: Role, text: string, ts: number, tgMessageId?: number, meta?: string): Promise<number | false> {
+    try {
+      const res = await this.db
+        .prepare(`
+          INSERT INTO messages (user_id, role, text, ts, tg_message_id, meta)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `)
+        .bind(userId, role, text, ts, tgMessageId || null, meta || null)
+        .run();
+      const id = (res?.meta as { last_row_id?: number })?.last_row_id;
+      return typeof id === 'number' ? id : false;
+    } catch (err: any) {
+      if (err?.message?.includes('UNIQUE constraint') || err?.message?.includes('UNIQUE constraint failed')) {
+        console.log(`[DEDUPE] Duplicate message skipped: user=${userId}, tg_message_id=${tgMessageId}`);
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  async getLastMessages(userId: string, limit: number = 15): Promise<MessageRecord[]> {
+    const { results } = await this.db
+      .prepare('SELECT * FROM messages WHERE user_id = ? ORDER BY ts DESC LIMIT ?')
+      .bind(userId, limit)
+      .all<MessageRecord>();
+    return results.reverse();
+  }
+
+  async getMessagesAfterId(
+    userId: string,
+    afterId: number,
+    limit: number = 100
+  ): Promise<MessageRecord[]> {
+    const { results } = await this.db
+      .prepare('SELECT * FROM messages WHERE user_id = ? AND id > ? ORDER BY id ASC LIMIT ?')
+      .bind(userId, afterId, limit)
+      .all<MessageRecord>();
+    return results;
+  }
+
+  async countMessagesSince(userId: string, role: Role, sinceTs: number): Promise<number> {
+    const row = await this.db
+      .prepare('SELECT COUNT(*) as c FROM messages WHERE user_id = ? AND role = ? AND ts >= ?')
+      .bind(userId, role, sinceTs)
+      .first<{ c?: number }>();
+    return Number(row?.c ?? 0);
+  }
+
+  async updateMessageTelegramIdById(id: number, tgMessageId: number): Promise<boolean> {
+    const result = await this.db
+      .prepare('UPDATE messages SET tg_message_id = ? WHERE id = ?')
+      .bind(tgMessageId, id)
+      .run();
+    return Number((result?.meta as { changes?: number } | undefined)?.changes ?? 0) > 0;
+  }
+
+  /** Latest inbound client line for this lead key (client or client_edit only; not support/system). */
   async getLastClientMessageForUser(userId: string): Promise<MessageRecord | null> {
     const row = await this.db
       .prepare(
@@ -374,6 +417,28 @@ export class StorageClient {
       .run();
   }
 
+  /** Pending token only (used_at IS NULL). */
+  async getPendingLeadTopicToken(token: string): Promise<{ storage_user_id: string } | null> {
+    const row = await this.db
+      .prepare(
+        `SELECT storage_user_id FROM lead_topic_callback_tokens WHERE token = ? AND used_at IS NULL`
+      )
+      .bind(token)
+      .first<{ storage_user_id: string }>();
+    return row ?? null;
+  }
+
+  async markLeadTopicCallbackTokenUsed(token: string, usedAt: number): Promise<void> {
+    await this.db
+      .prepare(`UPDATE lead_topic_callback_tokens SET used_at = ? WHERE token = ?`)
+      .bind(usedAt, token)
+      .run();
+  }
+
+  /**
+   * Business connections: mapping from business account (owner) to connection_id.
+   * Used to send messages from the business account instead of the bot.
+   */
   async upsertBusinessConnection(accountId: string, connectionId: string): Promise<void> {
     try {
       await this.db
@@ -468,6 +533,9 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Get client messages in id range [fromId, toId] inclusive, ordered by id asc.
+   */
   async getClientMessagesInIdRange(
     userId: string,
     fromId: number,
@@ -482,6 +550,9 @@ export class StorageClient {
     return results;
   }
 
+  /**
+   * Last real support reply boundary (manual or button-send), by messages.id.
+   */
   async getLastRealSupportReplyId(userId: string): Promise<number | null> {
     const row = await this.db
       .prepare(`SELECT id FROM messages WHERE user_id = ? AND role = 'support' ORDER BY id DESC LIMIT 1`)
@@ -490,6 +561,10 @@ export class StorageClient {
     return typeof row?.id === 'number' ? row.id : null;
   }
 
+  /**
+   * Get messages with id < beforeId (all roles), chronological order, for conversation context.
+   * Used so the LLM knows prior client + support exchange when answering follow-ups like "на самом деле?" / "Это написано где-то еще?".
+   */
   async getMessagesBeforeId(
     userId: string,
     beforeId: number,
@@ -504,10 +579,18 @@ export class StorageClient {
     return results.reverse();
   }
 
+  /**
+   * Delete all messages for a user. Used when closing the conversation so that
+   * "chat memory" (previous dialog context) is reset on reopen.
+   */
   async deleteMessagesForUser(userId: string): Promise<void> {
     await this.db.prepare('DELETE FROM messages WHERE user_id = ?').bind(userId).run();
   }
 
+  /**
+   * Get last suggestion by topic (any state). Used to edit the draft message
+   * to "Диалог закрыт" on Close even after Send (when last suggested is now 'sent').
+   */
   async getLastSuggestionByTopic(topicId: number): Promise<Suggestion | null> {
     return await this.db
       .prepare('SELECT * FROM suggestions WHERE topic_id = ? ORDER BY ts DESC LIMIT 1')
@@ -515,6 +598,9 @@ export class StorageClient {
       .first<Suggestion>();
   }
 
+  /**
+   * Get message by user_id and tg_message_id
+   */
   async getMessageByTgMessageId(userId: string, tgMessageId: number): Promise<MessageRecord | null> {
     try {
       return await this.db
@@ -527,6 +613,10 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Update message text by tg_message_id
+   * Returns true if updated, false if not found
+   */
   async updateMessageTextByTgMessageId(
     userId: string,
     tgMessageId: number,
@@ -554,7 +644,7 @@ export class StorageClient {
   }
 
   async saveSuggestion(userId: string, topicId: number, text: string, ts: number, supportMessageId: number) {
-    
+    // Legacy: save only text (for backward compatibility)
     await this.db
       .prepare(`
         INSERT INTO suggestions (user_id, topic_id, suggestion_text, ts, state, support_message_id)
@@ -582,13 +672,13 @@ export class StorageClient {
         .bind(userId, topicId, clientText, ruText, clientText, lang, ts, supportMessageId)
         .run();
     } catch (err: any) {
-      
+      // If columns don't exist, fallback to legacy format
       const errMsg = String(err?.message || err || '');
       if (errMsg.includes('no such column') || errMsg.includes('ru_text') || errMsg.includes('client_text') || errMsg.includes('lang')) {
         console.warn('Bilingual columns not found, using legacy format. Please apply migration 005_bilingual_drafts.sql');
         try {
           await this.saveSuggestion(userId, topicId, clientText, ts, supportMessageId);
-          
+          // Return successfully - legacy format saved
           return;
         } catch (legacyErr: any) {
           console.error('Legacy save also failed:', legacyErr);
@@ -600,6 +690,9 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Save unified draft: suggestion_text = client lang (sent to user), client_text = aggregated RU.
+   */
   async saveUnifiedDraftSuggestion(
     userId: string,
     topicId: number,
@@ -643,7 +736,7 @@ export class StorageClient {
   }
 
   async updateSuggestionText(id: number, text: string, ts: number) {
-    
+    // Legacy: update only text
     await this.db
       .prepare('UPDATE suggestions SET suggestion_text = ?, ts = ? WHERE id = ?')
       .bind(text, ts, id)
@@ -667,7 +760,7 @@ export class StorageClient {
         .bind(clientText, ruText, clientText, lang, ts, id)
         .run();
     } catch (err: any) {
-      
+      // If columns don't exist, fallback to legacy format
       if (err?.message?.includes('no such column')) {
         console.warn('Bilingual columns not found, using legacy format');
         await this.updateSuggestionText(id, clientText, ts);
@@ -688,6 +781,9 @@ export class StorageClient {
       .run();
   }
 
+  /**
+   * Overwrite active draft: suggestion_text = client lang, client_text = aggregated RU.
+   */
   async updateUnifiedDraftByTopic(
     topicId: number,
     ruText: string,
@@ -706,6 +802,11 @@ export class StorageClient {
       .run();
   }
 
+  /**
+   * Best-effort update of client_text for last suggested in topic.
+   * Used when adding new messages to frozen Draft; display always comes from messages, not suggestions.
+   * If no suggested row exists, no-op (no throw).
+   */
   async updateSuggestionClientTextByTopic(topicId: number, clientText: string): Promise<void> {
     try {
       await this.db
@@ -718,6 +819,13 @@ export class StorageClient {
     } catch (e: any) {
       try {
         await this.logDebug('update_suggestion_client_text_skip', String(e?.message ?? e));
+      } catch { /* ignore */ }
+    }
+  }
+
+  /**
+   * Keep suggestions.support_message_id in sync after draft recreation.
+   */
   async updateLastSuggestedSupportMessageIdByTopic(topicId: number, supportMessageId: number): Promise<void> {
     try {
       await this.db
@@ -730,6 +838,14 @@ export class StorageClient {
     } catch (e: any) {
       try {
         await this.logDebug('update_suggestion_support_msg_id_skip', String(e?.message ?? e));
+      } catch { /* ignore */ }
+    }
+  }
+
+  /**
+   * When topic is recreated, move active suggested draft to the new topic.
+   * Best-effort (no throw).
+   */
   async moveLastSuggestedToTopic(userId: string, newTopicId: number): Promise<void> {
     try {
       await this.db
@@ -742,6 +858,14 @@ export class StorageClient {
     } catch (e: any) {
       try {
         await this.logDebug('move_suggested_topic_skip', String(e?.message ?? e));
+      } catch { /* ignore */ }
+    }
+  }
+
+  /**
+   * Update suggestion after Edit: ru_text (operator), suggestion_text (translation to client lang).
+   * Keeps client_text and lang unchanged.
+   */
   async updateSuggestionForEdit(
     id: number,
     ruText: string,
@@ -771,12 +895,16 @@ export class StorageClient {
       .run();
   }
 
+  /**
+   * Try to acquire lock on suggestion for regeneration
+   * Returns true if lock acquired, false if already locked
+   */
   async tryLockSuggestion(id: number, lockDurationSeconds: number = 10): Promise<boolean> {
     try {
       const now = Math.floor(Date.now() / 1000);
       const lockUntil = now + lockDurationSeconds;
       
-      
+      // Try to acquire lock: only if locked_until is NULL or expired
       const result = await this.db
         .prepare(`
           UPDATE suggestions 
@@ -788,16 +916,19 @@ export class StorageClient {
       
       return (result.meta.changes || 0) > 0;
     } catch (err: any) {
-      
+      // If column doesn't exist, migration not applied - allow operation
       if (err?.message?.includes('no such column: locked_until')) {
         console.warn('locked_until column not found, migration 008 may not be applied');
-        return true; 
+        return true; // Allow operation if migration not applied
       }
       console.error('Error locking suggestion:', err);
       return false;
     }
   }
 
+  /**
+   * Release lock on suggestion
+   */
   async unlockSuggestion(id: number): Promise<void> {
     try {
       await this.db
@@ -805,7 +936,7 @@ export class StorageClient {
         .bind(id)
         .run();
     } catch (err: any) {
-      
+      // If column doesn't exist, ignore
       if (err?.message?.includes('no such column: locked_until')) {
         return;
       }
@@ -813,6 +944,9 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Check if suggestion is currently locked
+   */
   async isSuggestionLocked(id: number): Promise<boolean> {
     try {
       const now = Math.floor(Date.now() / 1000);
@@ -825,10 +959,10 @@ export class StorageClient {
         return false;
       }
       
-      
+      // Lock is active if locked_until > now
       return result.locked_until > now;
     } catch (err: any) {
-      
+      // If column doesn't exist, migration not applied - consider not locked
       if (err?.message?.includes('no such column: locked_until')) {
         return false;
       }
@@ -914,6 +1048,10 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Set draft_has_pending for conversation.
+   * clientId: value for conversations.user_id (same key as clearDraftAfterSend). DB column is user_id.
+   */
   async setDraftPending(clientId: string, pending: 0 | 1): Promise<void> {
     try {
       await this.db
@@ -926,6 +1064,10 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Clear draft fields after Send.
+   * clientId: value for conversations.user_id (same key as setDraftPending). DB column is user_id.
+   */
   async clearDraftAfterSend(clientId: string): Promise<void> {
     try {
       await this.db
@@ -940,10 +1082,14 @@ export class StorageClient {
     }
   }
 
-  
-  
-  
+  //
+  // Debug helpers
+  //
 
+  /**
+   * Log a short debug event into D1.
+   * Data is truncated to 1500 characters to avoid bloating the DB.
+   */
   async logDebug(event: string, data?: string | null) {
     const ts = Math.floor(Date.now() / 1000);
     const ev = String(event || '').slice(0, 100);
@@ -960,10 +1106,13 @@ export class StorageClient {
         .bind(ts, ev, payload)
         .run();
     } catch {
-      
+      // Debug logging must never break the main flow
     }
   }
 
+  /**
+   * Get recent debug events (most recent first).
+   */
   async getDebugRecent(limit: number = 50): Promise<
     { id: number; ts: number; event: string; data: string | null }[]
   > {
@@ -982,10 +1131,13 @@ export class StorageClient {
     return results;
   }
 
-  
-  
-  
+  //
+  // Rating methods
+  //
 
+  /**
+   * Mark rating message as sent (update rating_status and rating_message_id)
+   */
   async markRatingSent(topicId: number, messageId: number): Promise<void> {
     try {
       await this.db
@@ -993,7 +1145,7 @@ export class StorageClient {
         .bind(messageId, topicId)
         .run();
     } catch (err: any) {
-      
+      // If columns don't exist, ignore (migration not applied)
       if (err?.message?.includes('no such column')) {
         console.warn('Rating columns not found, migration may not be applied');
         return;
@@ -1002,6 +1154,9 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Save rating result
+   */
   async saveRating(
     conversationId: number,
     userId: string,
@@ -1020,7 +1175,7 @@ export class StorageClient {
         .bind(conversationId, userId, clientChatId, score, ratedByUserId, now, ratingMessageId, now)
         .run();
       
-      
+      // Update conversation rating_status
       await this.db
         .prepare("UPDATE conversations SET rating_status = 'rated' WHERE topic_id = ?")
         .bind(conversationId)
@@ -1033,6 +1188,9 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Get rating by message_id (to check if already rated)
+   */
   async getRatingByMessageId(ratingMessageId: number): Promise<Rating | null> {
     try {
       return await this.db
@@ -1040,7 +1198,7 @@ export class StorageClient {
         .bind(ratingMessageId)
         .first<Rating>();
     } catch (err: any) {
-      
+      // If table doesn't exist, return null
       if (err?.message?.includes('no such table')) {
         return null;
       }
@@ -1048,6 +1206,9 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Get rating by conversation_id
+   */
   async getRatingByConversationId(conversationId: number): Promise<Rating | null> {
     try {
       return await this.db
@@ -1055,7 +1216,7 @@ export class StorageClient {
         .bind(conversationId)
         .first<Rating>();
     } catch (err: any) {
-      
+      // If table doesn't exist, return null
       if (err?.message?.includes('no such table')) {
         return null;
       }
@@ -1063,6 +1224,10 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Get last draft details for a conversation (topic_id)
+   * Returns suggestion with conversation info
+   */
   async getLastDraftByTopic(topicId: number): Promise<{ suggestion: Suggestion | null; conversation: Conversation | null }> {
     try {
       const conv = await this.getConversationByTopic(topicId);
@@ -1078,10 +1243,13 @@ export class StorageClient {
     }
   }
 
-  
-  
-  
+  //
+  // QA methods
+  //
 
+  /**
+   * Insert a QA item into the database
+   */
   async insertQaItem(
     lang: string,
     question: string,
@@ -1100,7 +1268,7 @@ export class StorageClient {
       
       return result.meta.last_row_id || 0;
     } catch (err: any) {
-      
+      // If table doesn't exist, migration not applied yet
       if (err?.message?.includes('no such table')) {
         console.warn('qa_items table not found, migration 005_qa.sql may not be applied');
         throw new Error('QA table not found. Please apply migration 005_qa.sql');
@@ -1109,6 +1277,9 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Insert or update QA row keyed by (scope, lang, question_norm).
+   */
   async upsertQaItemScoped(
     lang: string,
     question: string,
@@ -1140,6 +1311,14 @@ export class StorageClient {
     }
   }
 
+  /** Synthetic id offset so Jaccard matching in matchQa never collides with qa_items.id */
+  static readonly OPERATOR_TURN_ID_OFFSET = 1_000_000_000;
+  private static readonly MAX_OPERATOR_TURNS_FOR_MATCH = 500;
+
+  /**
+   * Append one operator reply linked to the client message batch (anchor..last internal message ids).
+   * Used for retrieval + future re-indexing; does not replace prior rows (true learning log).
+   */
   async insertOperatorTurn(
     scope: string,
     lang: string,
@@ -1182,6 +1361,9 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Operator turns not yet uploaded to R2 for AI Search (see migration 022).
+   */
   async listPendingOperatorTurnsForR2(limit: number): Promise<
     Array<{
       id: number;
@@ -1240,6 +1422,33 @@ export class StorageClient {
       .run();
   }
 
+  /** Pending R2 export counts by scope (heartbeat / ops). */
+  async countPendingOperatorTurnsByScope(): Promise<{ total: number; support: number; lead: number }> {
+    try {
+      const { results } = await this.db
+        .prepare(
+          `SELECT scope, COUNT(*) as c FROM operator_turns WHERE r2_synced_at IS NULL GROUP BY scope`
+        )
+        .all<{ scope: string; c: number }>();
+      let support = 0;
+      let lead = 0;
+      for (const r of results) {
+        if (r.scope === 'lead') lead = Number(r.c) || 0;
+        else if (r.scope === 'support') support = Number(r.c) || 0;
+      }
+      return { total: support + lead, support, lead };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('no such column') || msg.includes('no such table')) {
+        return { total: 0, support: 0, lead: 0 };
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Clear all QA items for a specific language (default: support scope only)
+   */
   async clearQaItems(lang: string, scope: string = 'support'): Promise<void> {
     try {
       await this.db
@@ -1247,7 +1456,7 @@ export class StorageClient {
         .bind(lang, scope)
         .run();
     } catch (err: any) {
-      
+      // If table doesn't exist, migration not applied yet
       if (err?.message?.includes('no such table')) {
         console.warn('qa_items table not found, migration 005_qa.sql may not be applied');
         return;
@@ -1256,6 +1465,9 @@ export class StorageClient {
     }
   }
 
+  /**
+   * List all QA items for a specific language
+   */
   async listQaItems(
     lang: string,
     scope: string = 'support'
@@ -1268,7 +1480,7 @@ export class StorageClient {
       
       return results;
     } catch (err: any) {
-      
+      // If table doesn't exist, migration not applied yet
       if (err?.message?.includes('no such table')) {
         console.warn('qa_items table not found, migration 005_qa.sql may not be applied');
         return [];
@@ -1277,6 +1489,10 @@ export class StorageClient {
     }
   }
 
+  /**
+   * qa_items + recent operator_turns (append-only learning), same shape for matchQa.
+   * Falls back to 'en' for qa_items when empty; same for operator_turns when empty.
+   */
   async getQaCandidates(
     lang: string,
     scope: string = 'support'
@@ -1331,6 +1547,10 @@ export class StorageClient {
     }
   }
 
+  /**
+   * Get QA answer in another language by question_norm
+   * Used to find Russian answer when matching English question (or vice versa)
+   */
   async getQaAnswerByQuestionNorm(
     questionNorm: string,
     targetLang: string,
@@ -1344,7 +1564,7 @@ export class StorageClient {
       
       return result?.answer || null;
     } catch (err: any) {
-      
+      // If table doesn't exist, migration not applied yet
       if (err?.message?.includes('no such table')) {
         return null;
       }
@@ -1353,9 +1573,9 @@ export class StorageClient {
     }
   }
 
-  
-  
-  
+  //
+  // Logging (log_events, heartbeat_state)
+  //
 
   async insertLogEvent(
     createdAt: number,
@@ -1387,7 +1607,86 @@ export class StorageClient {
     try {
       await this.db.prepare('UPDATE log_events SET sent_to_tg = 1 WHERE id = ?').bind(id).run();
     } catch {
-      
+      // ignore
     }
   }
 
+  /** Check if same fingerprint was sent to TG in last N ms */
+  async hasFingerprintSentRecently(fingerprint: string, sinceMs: number): Promise<boolean> {
+    try {
+      const since = Date.now() - sinceMs;
+      const row = await this.db
+        .prepare(
+          'SELECT 1 FROM log_events WHERE fingerprint = ? AND sent_to_tg = 1 AND created_at > ? LIMIT 1'
+        )
+        .bind(fingerprint, since)
+        .first<{ 1?: number }>();
+      return !!row;
+    } catch {
+      return false;
+    }
+  }
+
+  async getHeartbeatState(): Promise<{ last_heartbeat_at: number }> {
+    try {
+      const row = await this.db
+        .prepare('SELECT last_heartbeat_at FROM heartbeat_state WHERE key = ?')
+        .bind('global')
+        .first<{ last_heartbeat_at: number }>();
+      return { last_heartbeat_at: row?.last_heartbeat_at ?? 0 };
+    } catch {
+      return { last_heartbeat_at: 0 };
+    }
+  }
+
+  async updateHeartbeatState(lastAt: number): Promise<void> {
+    try {
+      await this.db
+        .prepare(
+          'INSERT INTO heartbeat_state (key, last_heartbeat_at) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET last_heartbeat_at = excluded.last_heartbeat_at'
+        )
+        .bind('global', lastAt)
+        .run();
+    } catch {
+      // ignore
+    }
+  }
+
+  async getErrorsWarnsCount(sinceMs: number): Promise<{ errors_count: number; warns_count: number }> {
+    try {
+      const since = Date.now() - sinceMs;
+      const errRow = await this.db
+        .prepare('SELECT COUNT(*) as c FROM log_events WHERE level = ? AND created_at > ?')
+        .bind('error', since)
+        .first<{ c: number }>();
+      const warnRow = await this.db
+        .prepare('SELECT COUNT(*) as c FROM log_events WHERE level = ? AND created_at > ?')
+        .bind('warn', since)
+        .first<{ c: number }>();
+      return {
+        errors_count: errRow?.c ?? 0,
+        warns_count: warnRow?.c ?? 0,
+      };
+    } catch {
+      return { errors_count: 0, warns_count: 0 };
+    }
+  }
+
+  async getLastErrors(
+    sinceMs: number,
+    limit: number = 5
+  ): Promise<Array<{ event: string; message: string }>> {
+    try {
+      const since = Date.now() - sinceMs;
+      const { results } = await this.db
+        .prepare(
+          'SELECT event, message FROM log_events WHERE level IN (?, ?) AND created_at > ? ORDER BY created_at DESC LIMIT ?'
+        )
+        .bind('error', 'warn', since, limit)
+        .all<{ event: string; message: string }>();
+      return results ?? [];
+    } catch {
+      return [];
+    }
+  }
+}

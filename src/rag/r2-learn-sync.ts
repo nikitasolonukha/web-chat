@@ -46,6 +46,10 @@ function r2KeyForTurn(id: number): string {
   return `operator-turns/${id}.txt`;
 }
 
+/**
+ * Upload pending operator_turns to scope-specific R2 buckets for AI Search ingestion.
+ * No-op if R2 bindings are missing for that scope (rows stay pending).
+ */
 export async function syncPendingOperatorTurnsToR2(env: Env): Promise<{ uploaded: number; skipped: number }> {
   const support = env.RAG_LEARN_SUPPORT as AnyR2Bucket | undefined;
   const lead = env.RAG_LEARN_LEAD as AnyR2Bucket | undefined;
@@ -99,3 +103,23 @@ export async function syncPendingOperatorTurnsToR2(env: Env): Promise<{ uploaded
       try {
         await storage.logDebug('r2_learn_sync_error', JSON.stringify({ id: row.id, scope: row.scope, error: msg.slice(0, 500) }));
       } catch {
+        /* ignore */
+      }
+      console.error('[R2_LEARN] put failed', row.id, msg);
+    }
+  }
+
+  await logR2LearnSyncResult(env, {
+    uploaded,
+    skipped,
+    uploadedSupport,
+    uploadedLead,
+    skippedSupport,
+    skippedLead,
+    pendingBefore,
+    putErrors,
+  });
+
+  return { uploaded, skipped };
+}
+

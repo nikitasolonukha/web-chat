@@ -2,19 +2,14 @@ import { Env, MessageRecord } from '../../domain/types';
 import { StorageClient } from '../../storage/d1';
 import { TelegramApi } from '../../telegram/api';
 import { getOrCreateTopicForUser } from '../../telegram/forum';
-import { listWebchatProjectIds, resolveWebchatProjectConfig } from './webchat-project-config';
+import { resolveWebchatProjectConfig } from './webchat-project-config';
 import { searchRag } from '../../rag/search';
 import { buildPrompt } from '../../rag/prompts';
 import { generateDraft, translateToRussian } from '../../rag/llm';
 import { createDraftKeyboard, formatDraftMessage } from '../../telegram/draft-format';
 
-type WebchatExecutionContext = {
-  waitUntil(promise: Promise<unknown>): void;
-};
-
 const MAX_PROJECT_ID_LENGTH = 64;
 const MAX_CONVERSATION_ID_LENGTH = 128;
-const MAX_CUSTOMER_ID_LENGTH = 128;
 const MAX_MESSAGE_LENGTH = 4000;
 const SSE_MAX_DURATION_MS = 25000;
 const SSE_POLL_INTERVAL_MS = 1200;
@@ -45,34 +40,12 @@ function isValidConversationId(value: string): boolean {
   return /^[a-zA-Z0-9_-]{8,128}$/.test(value);
 }
 
-function isValidCustomerId(value: string): boolean {
-  return /^[a-zA-Z0-9_-]{1,128}$/.test(value);
-}
-
-function extractProjectIdFromStorageUserId(userId: string): string | null {
-  const match = String(userId || '').match(/^web:([^:]+):([^:]+)$/);
-  return match ? match[1] : null;
-}
-
 function parseAllowedOrigins(raw: string | undefined): string[] {
   if (!raw) return [];
   return raw
     .split(',')
     .map((v) => v.trim())
     .filter(Boolean);
-}
-
-function isOriginAllowed(origin: string, allowed: string[]): boolean {
-  if (!origin) return false;
-  for (const rule of allowed) {
-    if (!rule) continue;
-    if (rule === origin) return true;
-    if (rule.startsWith('*.')) {
-      const suffix = rule.slice(1); 
-      if (origin.endsWith(suffix)) return true;
-    }
-  }
-  return false;
 }
 
 function getCorsHeaders(request: Request, env: Env): Record<string, string> {
@@ -88,7 +61,7 @@ function getCorsHeaders(request: Request, env: Env): Record<string, string> {
     };
   }
 
-  const allowOrigin = isOriginAllowed(origin, allowed) ? origin : allowed[0];
+  const allowOrigin = allowed.includes(origin) ? origin : allowed[0];
   return {
     'access-control-allow-origin': allowOrigin,
     'access-control-allow-methods': 'GET,POST,OPTIONS',
@@ -133,41 +106,6 @@ async function verifySignatureIfEnabled(
   const payload = `${projectId}:${conversationId}`;
   const expected = await hmacSha256Hex(secret, payload);
   return normalizeHex(expected) === normalizeHex(providedSignature);
-}
-
-async function resolveProjectIdForWebchatInit(
-  env: Env,
-  storage: StorageClient,
-  explicitProjectId: string,
-  conversationId: string,
-  customerId: string,
-  signature: string | null
-): Promise<string | null> {
-  if (explicitProjectId) {
-    return explicitProjectId;
-  }
-
-  const lookupConversationId = conversationId || customerId;
-  if (lookupConversationId) {
-    const existingConv = await storage.findWebConversationByConversationId(lookupConversationId);
-    const existingProjectId = extractProjectIdFromStorageUserId(existingConv?.user_id || '');
-    if (existingProjectId && isValidProjectId(existingProjectId)) {
-      return existingProjectId;
-    }
-  }
-
-  if (!lookupConversationId) {
-    return null;
-  }
-
-  const candidates: string[] = [];
-  for (const candidateProjectId of listWebchatProjectIds()) {
-    if (await verifySignatureIfEnabled(env, candidateProjectId, lookupConversationId, signature)) {
-      candidates.push(candidateProjectId);
-    }
-  }
-
-  return candidates.length === 1 ? candidates[0] : null;
 }
 
 function parseJsonBody(raw: string): any | null {
@@ -215,52 +153,59 @@ export async function handleWebchatInit(request: Request, env: Env): Promise<Res
     return jsonResponse({ ok: false, error: 'invalid json body' }, 400, corsHeaders);
   }
 
-  const explicitProjectId = String(body.projectId || '').trim();
-  if (explicitProjectId && !isValidProjectId(explicitProjectId)) {
+  const projectId = String(body.projectId || '').trim();
+  if (!isValidProjectId(projectId)) {
     return jsonResponse({ ok: false, error: 'invalid projectId' }, 400, corsHeaders);
   }
-  if (explicitProjectId.length > MAX_PROJECT_ID_LENGTH) {
+  if (projectId.length > MAX_PROJECT_ID_LENGTH) {
     return jsonResponse({ ok: false, error: 'projectId too long' }, 400, corsHeaders);
   }
 
-  const customerId = String(body.customerId || '').trim();
-  if (customerId && (!isValidCustomerId(customerId) || customerId.length > MAX_CUSTOMER_ID_LENGTH)) {
-    return jsonResponse({ ok: false, error: 'invalid customerId' }, 400, corsHeaders);
-  }
-
   const providedConversationId = String(body.conversationId || '').trim();
-  const conversationId = providedConversationId || customerId || crypto.randomUUID().replace(/-/g, '');
+  const conversationId = providedConversationId || crypto.randomUUID().replace(/-/g, '');
   if (!isValidConversationId(conversationId) || conversationId.length > MAX_CONVERSATION_ID_LENGTH) {
     return jsonResponse({ ok: false, error: 'invalid conversationId' }, 400, corsHeaders);
   }
 
   const signature = body.signature != null ? String(body.signature) : null;
-  const storage = new StorageClient(env.DB);
-  const projectId = await resolveProjectIdForWebchatInit(
-    env,
-    storage,
-    explicitProjectId,
-    providedConversationId,
-    customerId,
-    signature
-  );
-  if (!projectId || !isValidProjectId(projectId)) {
-    return jsonResponse({ ok: false, error: 'projectId_resolution_failed' }, 400, corsHeaders);
-  }
-
   const signatureOk = await verifySignatureIfEnabled(env, projectId, conversationId, signature);
   if (!signatureOk) {
     return jsonResponse({ ok: false, error: 'invalid signature' }, 401, corsHeaders);
   }
 
+  const storage = new StorageClient(env.DB);
+  const api = new TelegramApi(env.TELEGRAM_BOT_TOKEN);
   const storageUserId = buildStorageUserId(projectId, conversationId);
   const projectConfig = resolveWebchatProjectConfig(projectId);
+  let topicId: number;
+  try {
+    topicId = await getOrCreateTopicForUser(
+      storage,
+      api,
+      String(env.SUPERGROUP_ID),
+      storageUserId,
+      getTopicDisplayName(projectId, conversationId)
+    );
+  } catch (err) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'telegram_topic_create_failed',
+        details: String((err as Error)?.message || err),
+      },
+      502,
+      corsHeaders
+    );
+  }
 
+  const conv = await storage.getConversation(storageUserId);
   return jsonResponse(
     {
       ok: true,
       projectId,
       conversationId,
+      topicId,
+      status: conv?.status ?? 'active',
       projectConfig,
     },
     200,
@@ -309,11 +254,7 @@ export async function handleWebchatMessages(request: Request, env: Env): Promise
   );
 }
 
-export async function handleWebchatSend(
-  request: Request,
-  env: Env,
-  ctx?: WebchatExecutionContext
-): Promise<Response> {
+export async function handleWebchatSend(request: Request, env: Env): Promise<Response> {
   const corsHeaders = getCorsHeaders(request, env);
   const contentType = request.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
@@ -401,7 +342,7 @@ export async function handleWebchatSend(
     }
 
     if (isWebchatDraftEnabled(env) && typeof messageId === 'number') {
-      const draftTask = (async () => {
+      void (async () => {
         try {
           const history = filterVisibleMessages(await storage.getLastMessages(storageUserId, 20));
           const snippets = await searchRag(env, text, 5).catch(() => []);
@@ -436,27 +377,10 @@ export async function handleWebchatSend(
             await storage.setDraftFrozen(storageUserId, 0);
             await storage.setDraftPending(storageUserId, 0);
           }
-        } catch (draftErr) {
-          try {
-            await storage.logDebug(
-              'webchat_draft_failed',
-              JSON.stringify({
-                user_id: storageUserId,
-                topic_id: topicId,
-                message_id: messageId,
-                error: String((draftErr as Error)?.message || draftErr),
-              })
-            );
-          } catch {
-          }
+        } catch {
+          // best-effort test mode, keep main send path stable
         }
       })();
-
-      if (ctx) {
-        ctx.waitUntil(draftTask);
-      } else {
-        void draftTask;
-      }
     }
   } catch (err) {
     return jsonResponse(

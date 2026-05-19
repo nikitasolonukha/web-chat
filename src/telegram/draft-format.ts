@@ -3,6 +3,10 @@ import { escapeHtml, truncateForTelegram } from './api';
 export const DRAFT_SEP = '────────────────────';
 const DRAFT_HARD_SEP = '━━━━━━━━━━━━━━━━━━━';
 
+/**
+ * Unified draft message format (support and leads).
+ * Client (RU) block + separator + Answer (RU) block. Optional pending line.
+ */
 export function formatDraftMessage(
   clientRuSummary: string,
   draftRu: string,
@@ -21,6 +25,10 @@ export function formatDraftMessage(
   return `${out}\n\n${DRAFT_HARD_SEP}`;
 }
 
+/**
+ * Single keyboard for draft: Edit / Send / Regen / Close (Reopen when closed).
+ * When isAnon=true, Send uses callback_data send_anon_${topicId} (toast on click).
+ */
 export function createDraftKeyboard(
   topicId: number,
   isClosed: boolean = false,

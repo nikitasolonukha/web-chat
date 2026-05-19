@@ -6,6 +6,24 @@ export const MAX_DRAFT_LENGTH = 1500;
 const FALLBACK_RU = "Можете, пожалуйста, уточнить ваш вопрос?";
 const FALLBACK_EN = "Could you please clarify your question?";
 
+/** BCP-47 code → full name for translation. Supports 33 languages. */
+const LANG_CODE_TO_LABEL: Record<string, string> = {
+  ar: "Arabic", cs: "Czech", de: "German", en: "English", es: "Spanish",
+  fa: "Persian (Farsi)", fi: "Finnish", fr: "French", he: "Hebrew",
+  hr: "Croatian", hu: "Hungarian", id: "Indonesian", it: "Italian",
+  ja: "Japanese", kk: "Kazakh", ko: "Korean", ms: "Malay",
+  nl: "Dutch", no: "Norwegian", pl: "Polish", pt: "Portuguese",
+  ro: "Romanian", ru: "Russian", sk: "Slovak", sr: "Serbian",
+  sv: "Swedish", th: "Thai", tr: "Turkish", uk: "Ukrainian",
+  uz: "Uzbek", vi: "Vietnamese", zh: "Chinese",
+};
+
+const DOMAIN_CONTEXT = `Контекст: TasksEarn — сервис заданий, отзывов, вывода средств.
+• "review" = отзыв в App Store / магазине приложений, не "комментарий".
+• "tasks" = задания платформы.
+• "withdraw" = вывод средств платформы.`;
+
+/** Короткие/символьные сообщения не переводим — в драфт буквально (?, !, где ты, hello и т.п.). */
 const KEEP_LITERAL = ['где ты', 'где вы', 'hello', 'hi', 'ok', 'ок', 'привет', 'норм', 'ага', 'да', 'нет'];
 
 function shouldSkipTranslate(text: string): boolean {
@@ -17,6 +35,10 @@ function shouldSkipTranslate(text: string): boolean {
   return false;
 }
 
+/**
+ * Translate client message to Russian using LLM (domain-aware).
+ * Short (<=3), "?", "!!", and literal phrases (где ты, hello, ok, …) are not translated — returned as-is.
+ */
 export async function translateToRussian(env: Env, text: string): Promise<string> {
   try {
     if (!text || !text.trim()) {
@@ -58,22 +80,27 @@ export async function translateToRussian(env: Env, text: string): Promise<string
       "";
     
     if (translated && translated.trim()) {
-      
+      // Clean up any artifacts
       let cleaned = translated.trim();
-      
+      // Remove quotes if LLM wrapped in quotes
       cleaned = cleaned.replace(/^["']|["']$/g, '');
       return cleaned.slice(0, MAX_DRAFT_LENGTH);
     }
     
-    
+    // Fallback: return original text if translation failed
     return text.slice(0, MAX_DRAFT_LENGTH);
   } catch (err: any) {
     console.warn('Translation error (non-fatal):', err?.message || err);
-    
+    // Fallback: return original text
     return text.slice(0, MAX_DRAFT_LENGTH);
   }
 }
 
+/**
+ * Translate Russian draft to client language (domain-aware).
+ * If targetLang is 'ru', return as-is.
+ * When clientSampleText is provided, translates to the SAME language as the sample (no English default).
+ */
 export async function translateFromRussian(
   env: Env,
   ruText: string,
@@ -99,7 +126,7 @@ export async function translateFromRussian(
     let translatePrompt: string;
 
     if (clientSampleText && clientSampleText.trim().length >= 2) {
-      
+      // Infer language from client message — NO English default. ONE language only, no mixing.
       systemContent = `Translate support replies from Russian to the EXACT same language as the user message. Domain: ${domainLead}
 CRITICAL LANGUAGE RULE: The entire output MUST be in ONE language only—the target language. Do NOT mix languages. Do NOT add English if the user wrote in another language. Do NOT add language names (Spanish, English, etc.), labels, or prefixes. Output ONLY the translated text. Same tone. No JSON.`;
       translatePrompt = `User message (match its language):
@@ -193,10 +220,10 @@ export function isGreetingOnly(text: string, hasActiveContext: boolean = false):
   const t = (text || "").trim().toLowerCase();
   if (!t) return false;
   
-  
-  
+  // Если есть активный контекст тикета - не считать короткие ответы приветствием
+  // Например, "Crypto" после вопроса "Which withdrawal method?" - это не приветствие
   if (hasActiveContext) {
-    
+    // Только явные приветствия считаем приветствием даже при активном контексте
     const explicitGreetings = [
       "hi", "hello", "hey", "yo", "sup",
       "привет", "здравствуйте", "здравствуй", "добрый день", "добрый вечер", "доброе утро",
@@ -211,11 +238,11 @@ export function isGreetingOnly(text: string, hasActiveContext: boolean = false):
     return isExplicitGreeting;
   }
 
-  
-  
+  // Если нет активного контекста - используем старую логику
+  // если слишком коротко — часто приветствие
   if (t.length <= 3) return true;
 
-  
+  // базовые приветствия на разных языках
   const greetings = [
     "hi", "hello", "hey", "yo", "sup",
     "привет", "здравствуйте", "здравствуй", "ку", "добрый день", "добрый вечер", "доброе утро",
@@ -224,12 +251,12 @@ export function isGreetingOnly(text: string, hasActiveContext: boolean = false):
     "مرحبا", "السلام عليكم"
   ];
 
-  
+  // если сообщение состоит из 1–2 слов и это приветствие
   const words = t.split(/\s+/).filter(Boolean);
   if (words.length <= 2 && greetings.includes(t)) return true;
   if (words.length === 1 && greetings.includes(words[0])) return true;
 
-  
+  // приветствие + смайл
   if (words.length <= 3 && /^(hi|hello|hey|привет|здравствуйте|hola|olá|oi|مرحبا)$/i.test(words[0]) && /[😊😁😂🙏👍❤️]/.test(t)) {
     return true;
   }
@@ -238,12 +265,12 @@ export function isGreetingOnly(text: string, hasActiveContext: boolean = false):
 }
 
 function greetingReply(langCode: string): string {
-  
+  // langCode can be 'ru' or 'latin' from detectLanguage, or specific code from model
   if (langCode === "ru") return "Здравствуйте! Чем могу помочь?";
   
-  
-  
-  
+  // For 'latin' or other codes, use English as default
+  // The model will generate proper greeting in client's language for non-greeting cases
+  // For greetings, English is a safe default for all Latin-based languages
   return "Hello! How can I help you?";
 }
 
@@ -313,6 +340,14 @@ function buildSafeSupportFallbackRu(prompt?: string): string {
   return "Понял ваш вопрос. Такое обычно связано с настройками аккаунта, текущим состоянием задания или временной ошибкой. Чтобы проверить точнее, пришлите, пожалуйста: 1) что именно не получается, 2) скрин экрана с ошибкой/экраном, 3) когда это началось. После этого подскажем точный следующий шаг.";
 }
 
+/** Fallback RU reply when LLM fails for aso.market leads. */
+export function buildLeadSafeFallbackRu(): string {
+  return "Здравствуйте! Мы с aso.market помогаем с ASO и продвижением в App Store и Google Play. Уточните, пожалуйста: для какой платформы приложение, в каких странах хотите рост и что в приоритете — позиции по ключам, отзывы/рейтинг или аналитика? После этого предложим следующий шаг.";
+}
+
+/**
+ * Retry function with exponential backoff
+ */
 async function retryWithBackoff<T>(
   fn: () => Promise<T>,
   maxRetries: number = 3,
@@ -327,7 +362,7 @@ async function retryWithBackoff<T>(
       lastError = err;
       const errorMsg = String(err?.message || err || '');
       
-      
+      // Don't retry on certain errors (e.g., authentication, invalid input)
       if (errorMsg.includes('authentication') || 
           errorMsg.includes('invalid') || 
           errorMsg.includes('bad request') ||
@@ -335,12 +370,12 @@ async function retryWithBackoff<T>(
         throw err;
       }
       
-      
+      // If last attempt, throw error
       if (attempt === maxRetries - 1) {
         throw err;
       }
       
-      
+      // Calculate delay: 300ms, 900ms, 2000ms
       const delay = initialDelay * Math.pow(3, attempt);
       await new Promise(resolve => setTimeout(resolve, delay));
       
@@ -354,11 +389,11 @@ async function retryWithBackoff<T>(
 export async function generateDraft(env: Env, prompt: string): Promise<BilingualDraft> {
   try {
     const clientMsg = extractClientMessage(prompt);
-    const detectedLang = detectLanguage(clientMsg); 
-    
+    const detectedLang = detectLanguage(clientMsg); // Returns 'ru' or 'latin'
+    // Map 'latin' to 'en' for greetingReply function, keep 'ru' as is
     const lang = detectedLang === 'ru' ? 'ru' : 'en';
 
-    
+    // Fast path for greetings: ONLY when Russian (no English default for other languages)
     if (isGreetingOnly(clientMsg, false) && detectedLang === 'ru') {
       const ru = greetingReply("ru");
       return {
@@ -393,7 +428,7 @@ export async function generateDraft(env: Env, prompt: string): Promise<Bilingual
     let parsed: BilingualDraft | null = null;
 
     try {
-      
+      // модель должна вернуть JSON целиком; но на всякий — вырежем первый объект
       const m = cleaned.match(/\{[\s\S]*\}/);
       if (!m) throw new Error("No JSON object in response");
       parsed = JSON.parse(m[0]);
@@ -409,18 +444,18 @@ export async function generateDraft(env: Env, prompt: string): Promise<Bilingual
       };
     }
 
-    
+    // Normalize fields
     parsed.ru = stripMetaArtifacts(String(parsed.ru ?? "")).trim();
     parsed.client = stripMetaArtifacts(String(parsed.client ?? "")).trim();
-    
-    
+    // Model should return lang as specific code (ru, en, es, pt, ar, etc.)
+    // If not provided or invalid, use detected language (ru or default to en)
     const modelLang = String(parsed.lang ?? "").trim().toLowerCase();
     parsed.lang = (modelLang && (modelLang === 'ru' || modelLang.length === 2)) ? modelLang : (detectedLang === 'ru' ? 'ru' : 'en');
 
     if (!parsed.ru) parsed.ru = FALLBACK_RU;
     if (!parsed.client) parsed.client = parsed.lang === "ru" ? FALLBACK_RU : FALLBACK_EN;
 
-    
+    // Enforce max length
     if (parsed.ru.length > MAX_DRAFT_LENGTH) parsed.ru = parsed.ru.slice(0, MAX_DRAFT_LENGTH - 3).trimEnd() + "...";
     if (parsed.client.length > MAX_DRAFT_LENGTH) parsed.client = parsed.client.slice(0, MAX_DRAFT_LENGTH - 3).trimEnd() + "...";
 
@@ -510,6 +545,18 @@ export const LEAD_UNIFIED_SYSTEM = `Роль
 ФОРМАТ
 Выведи ТОЛЬКО текст ответа на русском. Без JSON и markdown.`;
 
+/**
+ * Generate a single cohesive Russian draft from the unified-draft prompt.
+ * Returns plain Russian text only.
+ */
+/** Макс. длина промпта для избежания "context window exceeded" (~24k токенов ≈ 80k символов). */
+export const MAX_PROMPT_CHARS = 55000;
+
+/**
+ * Sanitize string for safe JSON encoding when sent to AI API.
+ * Fixes "unexpected end of hex escape" (3010) caused by unpaired surrogates,
+ * control chars, or backslash+u with fewer than 4 hex digits in user content.
+ */
 export function sanitizeForAiInput(s: string): string {
   if (typeof s !== "string" || !s) return s;
   let out = "";
