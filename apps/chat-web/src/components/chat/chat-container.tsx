@@ -129,13 +129,51 @@ function getViewportHeight(): number {
   );
 }
 
+function getViewportWidth(): number {
+  return Math.max(
+    1,
+    Math.round(
+      window.visualViewport?.width ||
+        window.innerWidth ||
+        document.documentElement.clientWidth,
+    ),
+  );
+}
+
 function syncViewportHeight() {
   const height = `${getViewportHeight()}px`;
+  const width = `${getViewportWidth()}px`;
+  const offsetTop = `${Math.max(0, Math.round(window.visualViewport?.offsetTop || 0))}px`;
+  const offsetLeft = `${Math.max(0, Math.round(window.visualViewport?.offsetLeft || 0))}px`;
   document.documentElement.style.setProperty("--chat-viewport-height", height);
+  document.documentElement.style.setProperty("--chat-viewport-width", width);
+  document.documentElement.style.setProperty(
+    "--chat-viewport-offset-top",
+    offsetTop,
+  );
+  document.documentElement.style.setProperty(
+    "--chat-viewport-offset-left",
+    offsetLeft,
+  );
   document.body.style.setProperty("--chat-viewport-height", height);
+  document.body.style.setProperty("--chat-viewport-width", width);
+  document.body.style.setProperty("--chat-viewport-offset-top", offsetTop);
+  document.body.style.setProperty("--chat-viewport-offset-left", offsetLeft);
   document.getElementById("app")?.style.setProperty(
     "--chat-viewport-height",
     height,
+  );
+  document.getElementById("app")?.style.setProperty(
+    "--chat-viewport-width",
+    width,
+  );
+  document.getElementById("app")?.style.setProperty(
+    "--chat-viewport-offset-top",
+    offsetTop,
+  );
+  document.getElementById("app")?.style.setProperty(
+    "--chat-viewport-offset-left",
+    offsetLeft,
   );
 }
 
@@ -640,8 +678,17 @@ export function ChatContainer(props: ChatContainerProps) {
       document.body.classList.remove("chat-viewport-locked");
       app?.classList.remove("chat-viewport-locked");
       document.documentElement.style.removeProperty("--chat-viewport-height");
+      document.documentElement.style.removeProperty("--chat-viewport-width");
+      document.documentElement.style.removeProperty("--chat-viewport-offset-top");
+      document.documentElement.style.removeProperty("--chat-viewport-offset-left");
       document.body.style.removeProperty("--chat-viewport-height");
+      document.body.style.removeProperty("--chat-viewport-width");
+      document.body.style.removeProperty("--chat-viewport-offset-top");
+      document.body.style.removeProperty("--chat-viewport-offset-left");
       app?.style.removeProperty("--chat-viewport-height");
+      app?.style.removeProperty("--chat-viewport-width");
+      app?.style.removeProperty("--chat-viewport-offset-top");
+      app?.style.removeProperty("--chat-viewport-offset-left");
     };
   }, [shouldLockViewport]);
 

@@ -264,19 +264,6 @@ export function AIChatCard({
     }
   };
 
-  const stabilizeViewport = () => {
-    const resetScroll = () => {
-      window.scrollTo(0, 0);
-      document.documentElement.scrollTop = 0;
-      document.body.scrollTop = 0;
-      rootRef.current?.scrollTo(0, 0);
-    };
-
-    resetScroll();
-    window.setTimeout(resetScroll, 80);
-    window.setTimeout(resetScroll, 260);
-  };
-
   return (
     <div
       ref={rootRef}
@@ -511,7 +498,6 @@ export function AIChatCard({
                 <input
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
-                  onFocus={stabilizeViewport}
                   placeholder={resolvedPlaceholder}
                   className="h-11 min-w-0 flex-1 rounded-xl border px-3 text-[16px] text-white outline-none placeholder:text-[#9EB8A8]"
                   style={{

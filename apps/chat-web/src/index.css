@@ -27,14 +27,11 @@ body.chat-viewport-locked,
   overflow: hidden;
 }
 
-body.chat-viewport-locked,
 #app.chat-viewport-locked {
   position: fixed;
-  inset: 0;
-  width: 100%;
-}
-
-#app.chat-viewport-locked {
+  top: var(--chat-viewport-offset-top, 0px);
+  left: var(--chat-viewport-offset-left, 0px);
+  width: var(--chat-viewport-width, 100%);
   overflow: hidden;
 }
 

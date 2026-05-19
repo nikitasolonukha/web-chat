@@ -1,4 +1,9 @@
-import { buildProxyUrl, forwardRequest } from "../../_shared/proxy";
+import {
+  buildCorsHeaders,
+  buildProxyUrl,
+  forwardRequest,
+  withCorsHeaders,
+} from "../../_shared/proxy";
 
 const normalizePathParam = (value) => {
   if (Array.isArray(value)) {
@@ -10,6 +15,13 @@ const normalizePathParam = (value) => {
 
 export async function onRequest(context) {
   try {
+    if (context.request.method.toUpperCase() === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: buildCorsHeaders(context.request, context.env),
+      });
+    }
+
     const proxyPath = normalizePathParam(context.params.path);
     const targetUrl = buildProxyUrl(
       context.request,
@@ -17,7 +29,12 @@ export async function onRequest(context) {
       `/api/webchat/${proxyPath}`,
     );
 
-    return forwardRequest(context.request, targetUrl, context.env);
+    const upstreamResponse = await forwardRequest(
+      context.request,
+      targetUrl,
+      context.env,
+    );
+    return withCorsHeaders(upstreamResponse, context.request, context.env);
   } catch (error) {
     return new Response(
       JSON.stringify({
@@ -29,6 +46,7 @@ export async function onRequest(context) {
         status: 500,
         headers: {
           "content-type": "application/json; charset=utf-8",
+          ...Object.fromEntries(buildCorsHeaders(context.request, context.env)),
         },
       },
     );
