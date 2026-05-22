@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { SendHorizontal } from "lucide-react";
+import { ImagePlus, SendHorizontal, X } from "lucide-react";
 import { FormEvent, useMemo, useRef, useState } from "react";
 
 export type AIChatThemeName =
@@ -19,6 +19,11 @@ export type AIChatMessage = {
   role: AIChatRole;
   text: string;
   timestamp?: string;
+};
+
+export type AIChatSubmitPayload = {
+  text: string;
+  file?: File | null;
 };
 
 export type AIChatThemeTokens = {
@@ -188,7 +193,7 @@ export const AI_CHAT_THEMES: Record<AIChatThemeName, AIChatThemeTokens> = {
 
 export type AIChatCardProps = {
   messages: AIChatMessage[];
-  onSend: (text: string) => Promise<void> | void;
+  onSend: (payload: AIChatSubmitPayload) => Promise<void> | void;
   isSending?: boolean;
   isTyping?: boolean;
   statusText?: string;
@@ -233,7 +238,9 @@ export function AIChatCard({
   fitViewport = true,
 }: AIChatCardProps) {
   const [draft, setDraft] = useState("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const submitLockRef = useRef(false);
   const sending = isSending;
   const isPlainLayout = layout === "plain";
@@ -247,18 +254,40 @@ export function AIChatCard({
   const resolvedSubtitle = subtitle || tokens.subtitle;
   const resolvedWelcome = welcomeText || tokens.welcomeText;
   const resolvedPlaceholder = placeholder || tokens.placeholder;
-  const resolvedSendLabel = sendLabel || "Send";
+  const resolvedSendLabel = sendLabel?.trim() || "Send";
   const isQickCashTheme = theme === "qickcash-dark";
+
+  const clearSelectedFile = () => {
+    setSelectedFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  };
+
+  const openFilePicker = () => {
+    if (!sending) {
+      fileInputRef.current?.click();
+    }
+  };
+
+  const canSubmit = Boolean(selectedFile) || draft.trim().length > 0;
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitLockRef.current) return;
     const text = draft.trim();
-    if (!text || sending) return;
+    const file = selectedFile;
+    if ((!text && !file) || sending) return;
     submitLockRef.current = true;
+    const previousDraft = draft;
+    const previousFile = file;
     setDraft("");
+    clearSelectedFile();
     try {
-      await onSend(text);
+      await onSend({ text, file });
+    } catch {
+      setDraft(previousDraft);
+      setSelectedFile(previousFile);
     } finally {
       submitLockRef.current = false;
     }
@@ -486,6 +515,53 @@ export function AIChatCard({
                   : `0 10px 24px rgba(2, 6, 23, 0.28), 0 0 0 1px ${tokens.inputBorder}88`,
               }}
             >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                tabIndex={-1}
+                onChange={(event) => {
+                  const nextFile = event.target.files?.[0] || null;
+                  setSelectedFile(nextFile);
+                }}
+              />
+              {selectedFile ? (
+                <div
+                  className={`mb-2 flex items-center justify-between gap-2 border px-3 py-2 text-xs ${isQickCashTheme ? "rounded-[18px]" : "rounded-[12px]"}`}
+                  style={{
+                    borderColor: isQickCashTheme
+                      ? "#2D3530"
+                      : `${tokens.inputBorder}cc`,
+                    background: isQickCashTheme
+                      ? "#121714"
+                      : `${tokens.shellBg}bf`,
+                    color: isQickCashTheme ? "#d7fbe5" : "#dbeafe",
+                  }}
+                >
+                  <div className="inline-flex min-w-0 items-center gap-2">
+                    <ImagePlus size={14} className="shrink-0" />
+                    <span className="truncate">{selectedFile.name}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearSelectedFile}
+                    disabled={sending}
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition hover:brightness-[1.08] disabled:cursor-not-allowed disabled:opacity-60"
+                    aria-label="Remove photo"
+                    style={{
+                      border: `1px solid ${
+                        isQickCashTheme ? "#3D5245" : tokens.inputBorder
+                      }`,
+                      background: isQickCashTheme
+                        ? "#1C2621"
+                        : `${tokens.inputBg}dd`,
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ) : null}
               <div
                 className={`flex items-center gap-2 border p-1.5 ${isQickCashTheme ? "rounded-[22px]" : "rounded-[14px]"}`}
                 style={{
@@ -513,8 +589,26 @@ export function AIChatCard({
                   disabled={sending}
                 />
                 <button
-                  type="submit"
+                  type="button"
+                  onClick={openFilePicker}
                   disabled={sending}
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition hover:brightness-[1.04] disabled:cursor-not-allowed disabled:opacity-60"
+                  aria-label="Attach photo"
+                  style={{
+                    background: isQickCashTheme
+                      ? "#121714"
+                      : `${tokens.shellBg}f2`,
+                    color: isQickCashTheme ? "#d7fbe5" : "#e2e8f0",
+                    border: `1px solid ${
+                      isQickCashTheme ? "#2D3530" : `${tokens.inputBorder}d9`
+                    }`,
+                  }}
+                >
+                  <ImagePlus size={16} />
+                </button>
+                <button
+                  type="submit"
+                  disabled={sending || !canSubmit}
                   className="inline-flex h-11 min-w-[112px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition hover:brightness-[1.02] disabled:cursor-not-allowed disabled:opacity-60"
                   style={{
                     background: isQickCashTheme

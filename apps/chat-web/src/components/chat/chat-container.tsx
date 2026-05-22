@@ -3,10 +3,12 @@ import {
   AIChatCard,
   AIChatLayoutName,
   AIChatMessage,
+  AIChatSubmitPayload,
   AI_CHAT_THEMES,
   AIChatThemeName,
   AIChatThemeTokens,
 } from "../ui/ai-chat";
+import { getLocalizedChatCopy } from "./locale-copy";
 
 type ChatContainerProps = {
   projectId?: string;
@@ -20,6 +22,7 @@ type ChatContainerProps = {
   subtitleOverride?: string;
   welcomeTextOverride?: string;
   placeholderOverride?: string;
+  sendLabelOverride?: string;
   avatarOverride?: string;
   backgroundOverride?: string;
   layoutOverride?: AIChatLayoutName;
@@ -98,9 +101,18 @@ const CHAT_THEME_KEYS: Record<string, AIChatThemeName> = {
 
 const DEFAULT_WEBCHAT_API_BASE =
   import.meta.env.VITE_API_BASE || window.location.origin;
+const PHOTO_FIELD_NAME = "photo";
 
 const normalizeString = (value: unknown) =>
   typeof value === "string" ? value.trim() : "";
+
+const buildSendDedupKey = (text: string, file?: File | null) => {
+  if (!file) {
+    return `text:${text}`;
+  }
+
+  return `photo:${file.name}:${file.size}:${file.lastModified}:${text}`;
+};
 
 function getBootstrapPayload(value: unknown): ChatBootstrapPayload | null {
   if (!value || typeof value !== "object") {
@@ -209,6 +221,7 @@ function parseLayoutFromQuery(
 
 export function ChatContainer(props: ChatContainerProps) {
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
+  const localizedCopy = useMemo(() => getLocalizedChatCopy(params), [params]);
   const isBootstrapMode = params.get("bootstrap") === "1";
   const bootstrapToken = normalizeString(params.get("bootstrapToken"));
   const [bootstrapConfig, setBootstrapConfig] =
@@ -276,7 +289,7 @@ export function ChatContainer(props: ChatContainerProps) {
   const lastMessageIdRef = useRef(0);
   const streamRef = useRef<EventSource | null>(null);
   const sendInFlightRef = useRef(false);
-  const lastSentRef = useRef<{ text: string; ts: number } | null>(null);
+  const lastSentRef = useRef<{ key: string; ts: number } | null>(null);
   const shouldLockViewport =
     props.lockViewport ??
     (!props.projectId &&
@@ -293,16 +306,19 @@ export function ChatContainer(props: ChatContainerProps) {
     (normalizeString(bootstrapConfig?.subtitle) ||
       normalizeString(params.get("subtitle") || params.get("description")));
   const placeholderOverride =
-    props.placeholderOverride ??
-    (normalizeString(bootstrapConfig?.placeholder) ||
-      normalizeString(params.get("placeholder")));
+    props.placeholderOverride ||
+    normalizeString(bootstrapConfig?.placeholder) ||
+    normalizeString(params.get("placeholder")) ||
+    localizedCopy.placeholder;
   const welcomeOverride =
     props.welcomeTextOverride ??
     (normalizeString(bootstrapConfig?.welcomeText) ||
       normalizeString(params.get("welcomeText")));
   const sendLabelOverride =
+    props.sendLabelOverride ||
     normalizeString(bootstrapConfig?.sendLabel) ||
-    normalizeString(params.get("sendLabel"));
+    normalizeString(params.get("sendLabel")) ||
+    localizedCopy.sendLabel;
   const themePrimary =
     normalizeString(bootstrapConfig?.themePrimary) ||
     normalizeString(params.get("themePrimary"));
@@ -590,29 +606,55 @@ export function ChatContainer(props: ChatContainerProps) {
     queryConversationId,
   ]);
 
-  const send = async (text: string) => {
+  const send = async ({ text, file }: AIChatSubmitPayload) => {
     if (!resolvedProjectId || !conversationId || sendInFlightRef.current)
       return;
+    const trimmedText = text.trim();
+    const normalizedFile = file ?? null;
+    if (!trimmedText && !normalizedFile) {
+      return;
+    }
     const now = Date.now();
     const prev = lastSentRef.current;
-    if (prev && prev.text === text && now - prev.ts < 1500) return;
-    lastSentRef.current = { text, ts: now };
+    const dedupeKey = buildSendDedupKey(trimmedText, normalizedFile);
+    if (prev && prev.key === dedupeKey && now - prev.ts < 1500) return;
+    lastSentRef.current = { key: dedupeKey, ts: now };
     sendInFlightRef.current = true;
     setErrorText("");
     setStatusText("Sending...");
     setIsSending(true);
     try {
-      const body: Record<string, string> = {
-        projectId: resolvedProjectId,
-        conversationId,
-        text,
-      };
-      if (signature) body.signature = signature;
-      const response = await fetch(`${apiBase}/api/webchat/send`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      let response: Response;
+
+      if (normalizedFile) {
+        const formData = new FormData();
+        formData.set("projectId", resolvedProjectId);
+        formData.set("conversationId", conversationId);
+        if (trimmedText) {
+          formData.set("text", trimmedText);
+        }
+        if (signature) {
+          formData.set("signature", signature);
+        }
+        formData.set(PHOTO_FIELD_NAME, normalizedFile, normalizedFile.name);
+        response = await fetch(`${apiBase}/api/webchat/send`, {
+          method: "POST",
+          body: formData,
+        });
+      } else {
+        const body: Record<string, string> = {
+          projectId: resolvedProjectId,
+          conversationId,
+          text: trimmedText,
+        };
+        if (signature) body.signature = signature;
+        response = await fetch(`${apiBase}/api/webchat/send`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      }
+
       const payload = (await response.json()) as {
         ok: boolean;
         message?: BackendMessage;
@@ -633,6 +675,7 @@ export function ChatContainer(props: ChatContainerProps) {
       });
     } catch (error) {
       setErrorText(String((error as Error).message || error));
+      throw error;
     } finally {
       sendInFlightRef.current = false;
       setStatusText("");
@@ -725,11 +768,15 @@ export function ChatContainer(props: ChatContainerProps) {
         theme={themeName}
         layout={props.layoutOverride || bootstrapLayout || layoutParam || "card"}
         tokensOverride={tokensOverride}
-        title={titleOverride || projectConfig?.title}
+        title={titleOverride || projectConfig?.title || localizedCopy.title}
         subtitle={subtitleOverride || projectConfig?.subtitle}
         welcomeText={welcomeOverride || projectConfig?.welcomeText}
-        placeholder={placeholderOverride || projectConfig?.placeholder}
-        sendLabel={sendLabelOverride}
+        placeholder={
+          placeholderOverride ||
+          projectConfig?.placeholder ||
+          localizedCopy.placeholder
+        }
+        sendLabel={sendLabelOverride || localizedCopy.sendLabel}
         avatar={props.avatarOverride || projectConfig?.widgetIcon || "💬"}
         fitViewport={shouldLockViewport}
       />
