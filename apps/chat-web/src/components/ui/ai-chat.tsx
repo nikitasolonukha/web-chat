@@ -382,8 +382,8 @@ export function AIChatCard({
                 : `inset 0 1px 0 rgba(255,255,255,0.03)`,
             }}
           >
-            {messages.length === 0 && resolvedWelcome ? (
-              <div className="flex flex-col items-start">
+            {resolvedWelcome ? (
+              <div className="mb-3 flex flex-col items-start">
                 <div
                   className="inline-block max-w-[84%] rounded-[18px] px-3.5 py-2.5 text-sm leading-6"
                   style={{
@@ -406,68 +406,68 @@ export function AIChatCard({
                   </div>
                 </div>
               </div>
-            ) : (
-              <AnimatePresence initial={false}>
-                <div className="flex flex-col gap-3">
-                  {messages.map((message) => {
-                    const isUser = message.role === "user";
-                    return (
-                      <motion.div
-                        key={message.id}
-                        initial={{ opacity: 0, y: 8 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: 0.16 }}
-                        className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}
+            ) : null}
+
+            <AnimatePresence initial={false}>
+              <div className="flex flex-col gap-3">
+                {messages.map((message) => {
+                  const isUser = message.role === "user";
+                  return (
+                    <motion.div
+                      key={message.id}
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.16 }}
+                      className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}
+                    >
+                      <div
+                        className="inline-block max-w-[84%] rounded-[18px] px-3.5 py-2.5 text-sm leading-6"
+                        style={{
+                          background: isUser
+                            ? isQickCashTheme
+                              ? "linear-gradient(180deg, #38E07A, #32CB6E)"
+                              : `linear-gradient(180deg, ${tokens.userBubbleBg}, ${tokens.userBubbleBg})`
+                            : isQickCashTheme
+                              ? "linear-gradient(180deg, #2D3A31, #29382E)"
+                              : `linear-gradient(180deg, ${tokens.aiBubbleBg}, ${tokens.aiBubbleBg})`,
+                          color: isUser
+                            ? tokens.userBubbleText
+                            : tokens.aiBubbleText,
+                          borderBottomRightRadius: isUser ? 6 : 18,
+                          borderBottomLeftRadius: isUser ? 18 : 6,
+                          border: `1px solid ${
+                            isUser
+                              ? isQickCashTheme
+                                ? "#2FC866"
+                                : tokens.inputBorder
+                              : isQickCashTheme
+                                ? "#3D5245"
+                                : tokens.inputBorder
+                          }`,
+                          boxShadow: isUser
+                            ? isQickCashTheme
+                              ? "0 12px 28px rgba(56,224,122,0.18), inset 0 1px 0 rgba(255,255,255,0.14)"
+                              : `0 12px 26px rgba(2,6,23,0.32), 0 0 0 1px ${tokens.userBubbleBg}55, inset 0 1px 0 rgba(255,255,255,0.04)`
+                            : isQickCashTheme
+                              ? "0 12px 26px rgba(2,6,23,0.22), inset 0 1px 0 rgba(255,255,255,0.04)"
+                              : `0 12px 26px rgba(2,6,23,0.32), 0 0 0 1px ${tokens.accent}40, inset 0 1px 0 rgba(255,255,255,0.04)`,
+                        }}
                       >
-                        <div
-                          className="inline-block max-w-[84%] rounded-[18px] px-3.5 py-2.5 text-sm leading-6"
-                          style={{
-                            background: isUser
-                              ? isQickCashTheme
-                                ? "linear-gradient(180deg, #38E07A, #32CB6E)"
-                                : `linear-gradient(180deg, ${tokens.userBubbleBg}, ${tokens.userBubbleBg})`
-                              : isQickCashTheme
-                                ? "linear-gradient(180deg, #2D3A31, #29382E)"
-                                : `linear-gradient(180deg, ${tokens.aiBubbleBg}, ${tokens.aiBubbleBg})`,
-                            color: isUser
-                              ? tokens.userBubbleText
-                              : tokens.aiBubbleText,
-                            borderBottomRightRadius: isUser ? 6 : 18,
-                            borderBottomLeftRadius: isUser ? 18 : 6,
-                            border: `1px solid ${
-                              isUser
-                                ? isQickCashTheme
-                                  ? "#2FC866"
-                                  : tokens.inputBorder
-                                : isQickCashTheme
-                                  ? "#3D5245"
-                                  : tokens.inputBorder
-                            }`,
-                            boxShadow: isUser
-                              ? isQickCashTheme
-                                ? "0 12px 28px rgba(56,224,122,0.18), inset 0 1px 0 rgba(255,255,255,0.14)"
-                                : `0 12px 26px rgba(2,6,23,0.32), 0 0 0 1px ${tokens.userBubbleBg}55, inset 0 1px 0 rgba(255,255,255,0.04)`
-                              : isQickCashTheme
-                                ? "0 12px 26px rgba(2,6,23,0.22), inset 0 1px 0 rgba(255,255,255,0.04)"
-                                : `0 12px 26px rgba(2,6,23,0.32), 0 0 0 1px ${tokens.accent}40, inset 0 1px 0 rgba(255,255,255,0.04)`,
-                          }}
-                        >
-                          <div className="whitespace-pre-wrap break-words">
-                            {message.text}
-                          </div>
+                        <div className="whitespace-pre-wrap break-words">
+                          {message.text}
                         </div>
-                        {message.timestamp ? (
-                          <span className="mt-1 px-1 text-[10px] text-slate-400">
-                            {message.timestamp}
-                          </span>
-                        ) : null}
-                      </motion.div>
-                    );
-                  })}
-                </div>
-              </AnimatePresence>
-            )}
+                      </div>
+                      {message.timestamp ? (
+                        <span className="mt-1 px-1 text-[10px] text-slate-400">
+                          {message.timestamp}
+                        </span>
+                      ) : null}
+                    </motion.div>
+                  );
+                })}
+              </div>
+            </AnimatePresence>
 
             {isTyping ? (
               <div
