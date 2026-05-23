@@ -256,6 +256,20 @@ export function AIChatCard({
   const resolvedPlaceholder = placeholder || tokens.placeholder;
   const resolvedSendLabel = sendLabel?.trim() || "Send";
   const isQickCashTheme = theme === "qickcash-dark";
+  const displayMessages = useMemo(() => {
+    if (!resolvedWelcome) {
+      return messages;
+    }
+
+    return [
+      {
+        id: "__welcome__",
+        role: "assistant" as const,
+        text: resolvedWelcome,
+      },
+      ...messages,
+    ];
+  }, [messages, resolvedWelcome]);
 
   const clearSelectedFile = () => {
     setSelectedFile(null);
@@ -382,35 +396,9 @@ export function AIChatCard({
                 : `inset 0 1px 0 rgba(255,255,255,0.03)`,
             }}
           >
-            {resolvedWelcome ? (
-              <div className="mb-3 flex flex-col items-start">
-                <div
-                  className="inline-block max-w-[84%] rounded-[18px] px-3.5 py-2.5 text-sm leading-6"
-                  style={{
-                    background: isQickCashTheme
-                      ? "linear-gradient(180deg, #2D3A31, #29382E)"
-                      : `linear-gradient(180deg, ${tokens.aiBubbleBg}, ${tokens.aiBubbleBg})`,
-                    color: tokens.aiBubbleText,
-                    borderBottomRightRadius: 18,
-                    borderBottomLeftRadius: 6,
-                    border: `1px solid ${
-                      isQickCashTheme ? "#3D5245" : tokens.inputBorder
-                    }`,
-                    boxShadow: isQickCashTheme
-                      ? "0 12px 26px rgba(2,6,23,0.22), inset 0 1px 0 rgba(255,255,255,0.04)"
-                      : `0 12px 26px rgba(2,6,23,0.32), 0 0 0 1px ${tokens.accent}40, inset 0 1px 0 rgba(255,255,255,0.04)`,
-                  }}
-                >
-                  <div className="whitespace-pre-wrap break-words">
-                    {resolvedWelcome}
-                  </div>
-                </div>
-              </div>
-            ) : null}
-
             <AnimatePresence initial={false}>
               <div className="flex flex-col gap-3">
-                {messages.map((message) => {
+                {displayMessages.map((message) => {
                   const isUser = message.role === "user";
                   return (
                     <motion.div
