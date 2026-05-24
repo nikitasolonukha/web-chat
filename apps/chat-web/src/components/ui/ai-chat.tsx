@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { ImagePlus, SendHorizontal, X } from "lucide-react";
-import { FormEvent, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 export type AIChatThemeName =
   | "neon-blue"
@@ -240,6 +240,8 @@ export function AIChatCard({
   const [draft, setDraft] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const messageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const submitLockRef = useRef(false);
   const sending = isSending;
@@ -278,6 +280,57 @@ export function AIChatCard({
     }
   };
 
+  const scrollMessagesToEnd = (behavior: ScrollBehavior = "auto") => {
+    const node = scrollRef.current;
+    if (!node) return;
+    node.scrollTo({
+      top: node.scrollHeight,
+      behavior,
+    });
+  };
+
+  const focusMessageInput = () => {
+    window.setTimeout(() => {
+      messageInputRef.current?.focus({ preventScroll: true });
+      scrollMessagesToEnd("auto");
+    }, 0);
+  };
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() =>
+      scrollMessagesToEnd("smooth"),
+    );
+    const settleTimer = window.setTimeout(() => scrollMessagesToEnd("auto"), 180);
+    const keyboardTimer = window.setTimeout(
+      () => scrollMessagesToEnd("auto"),
+      420,
+    );
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(settleTimer);
+      window.clearTimeout(keyboardTimer);
+    };
+  }, [displayMessages.length, isTyping, selectedFile?.name]);
+
+  useEffect(() => {
+    const syncAfterViewportChange = () => {
+      scrollMessagesToEnd("auto");
+      window.setTimeout(() => scrollMessagesToEnd("auto"), 120);
+    };
+    const viewport = window.visualViewport;
+
+    viewport?.addEventListener("resize", syncAfterViewportChange);
+    viewport?.addEventListener("scroll", syncAfterViewportChange);
+    window.addEventListener("resize", syncAfterViewportChange);
+
+    return () => {
+      viewport?.removeEventListener("resize", syncAfterViewportChange);
+      viewport?.removeEventListener("scroll", syncAfterViewportChange);
+      window.removeEventListener("resize", syncAfterViewportChange);
+    };
+  }, []);
+
   const openFilePicker = () => {
     if (!sending) {
       fileInputRef.current?.click();
@@ -300,10 +353,11 @@ export function AIChatCard({
     try {
       await onSend({ text, file });
     } catch {
-      setDraft(previousDraft);
-      setSelectedFile(previousFile);
+      setDraft((currentDraft) => currentDraft || previousDraft);
+      setSelectedFile((currentFile) => currentFile || previousFile);
     } finally {
       submitLockRef.current = false;
+      focusMessageInput();
     }
   };
 
@@ -383,6 +437,7 @@ export function AIChatCard({
           className={`relative flex min-h-0 flex-1 flex-col ${isPlainLayout ? "gap-2" : "p-4"}`}
         >
           <div
+            ref={scrollRef}
             className={`chat-scroll min-h-0 flex-1 overflow-y-auto border p-3.5 ${isQickCashTheme ? "rounded-[22px]" : "rounded-2xl"}`}
             style={{
               background: isQickCashTheme
@@ -394,6 +449,7 @@ export function AIChatCard({
               boxShadow: isQickCashTheme
                 ? "inset 0 1px 0 rgba(255,255,255,0.03), 0 18px 36px rgba(0,0,0,0.18)"
                 : `inset 0 1px 0 rgba(255,255,255,0.03)`,
+              overflowAnchor: "none",
             }}
           >
             <AnimatePresence initial={false}>
@@ -492,6 +548,10 @@ export function AIChatCard({
             </p>
             <form
               onSubmit={submit}
+              autoComplete="off"
+              data-1p-ignore="true"
+              data-form-type="other"
+              data-lpignore="true"
               className={`border p-2 ${isQickCashTheme ? "rounded-[26px]" : "rounded-[18px]"}`}
               style={{
                 background: isQickCashTheme
@@ -560,9 +620,21 @@ export function AIChatCard({
                 }}
               >
                 <input
+                  ref={messageInputRef}
+                  type="text"
+                  name="webchat-message"
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
                   placeholder={resolvedPlaceholder}
+                  autoCapitalize="sentences"
+                  autoComplete="off"
+                  autoCorrect="on"
+                  data-1p-ignore="true"
+                  data-form-type="other"
+                  data-lpignore="true"
+                  enterKeyHint="send"
+                  inputMode="text"
+                  spellCheck={true}
                   className="h-11 min-w-0 flex-1 rounded-xl border px-3 text-[16px] text-white outline-none placeholder:text-[#9EB8A8]"
                   style={{
                     background: isQickCashTheme
@@ -574,7 +646,6 @@ export function AIChatCard({
                     color: isQickCashTheme ? "#FFFFFF" : "#e2e8f0",
                     boxShadow: `0 0 0 0 ${tokens.inputFocusRing}`,
                   }}
-                  disabled={sending}
                 />
                 <button
                   type="button"
