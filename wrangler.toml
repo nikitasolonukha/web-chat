@@ -1,0 +1,42 @@
+name = "tg-business-rag-worker"
+main = "src/worker/index.ts"
+compatibility_date = "2025-12-22"
+
+[triggers]
+crons = ["0 */12 * * *", "*/10 * * * *"]
+
+[vars]
+AUTORAG_NAME = "support-r-a-g"
+LEADS_SUPERGROUP_ID = "-1003719283275"
+LOG_ERRORS_ENABLED = "1"
+LOG_HEARTBEAT_ENABLED = "1"
+LOG_R2_LEARN_ENABLED = "1"
+LOG_R2_LEARN_TO_TG = "1"
+MODEL = "@cf/meta/llama-3.1-70b-instruct"
+SUPERGROUP_ID = "-1003593452341"
+WEBCHAT_ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5180,http://127.0.0.1:5180,http://localhost:5181,http://127.0.0.1:5181,http://localhost:5193,http://127.0.0.1:5193,http://localhost:5194,http://127.0.0.1:5194,https://tg-business-rag-webchat-test.pages.dev,*.tg-business-rag-webchat-test.pages.dev"
+WEBCHAT_TG_DRAFT_ENABLED = "1"
+WEBHOOK_SECRET = "aichatragsupport"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tg_business_rag_db"
+database_id = "870fa515-8c32-4f33-82a8-c10653b5fdee"
+
+[[queues.producers]]
+binding = "RATING_QUEUE"
+queue = "rating-queue"
+
+[[queues.consumers]]
+queue = "rating-queue"
+
+[[r2_buckets]]
+binding = "RAG_LEARN_LEAD"
+bucket_name = "tg-rag-lead-learn"
+
+[[r2_buckets]]
+binding = "RAG_LEARN_SUPPORT"
+bucket_name = "tg-rag-support-learn"
+
+[ai]
+binding = "AI"

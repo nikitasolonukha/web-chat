@@ -1,2 +1,4 @@
+node_modules/
+.wrangler/
 apps/chat-web/node_modules/
 apps/chat-web/dist/
