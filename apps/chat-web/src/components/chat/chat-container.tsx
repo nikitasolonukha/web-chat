@@ -55,6 +55,13 @@ type ChatBootstrapPayload = {
   themeHeaderColor?: string;
 };
 
+type HostViewportPayload = {
+  height?: unknown;
+  width?: unknown;
+  offsetTop?: unknown;
+  offsetLeft?: unknown;
+};
+
 type WebchatConfig = {
   title?: string;
   subtitle?: string;
@@ -130,8 +137,27 @@ function getParentOrigin(): string {
   }
 }
 
-function getViewportHeight(): number {
-  return Math.max(
+function normalizeViewportMetric(value: unknown): number | null {
+  const parsedValue = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(parsedValue) || parsedValue <= 0) {
+    return null;
+  }
+
+  return Math.round(parsedValue);
+}
+
+function normalizeViewportOffset(value: unknown): number | null {
+  const parsedValue = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(parsedValue) || parsedValue < 0) {
+    return null;
+  }
+
+  return Math.round(parsedValue);
+}
+
+function getViewportHeight(hostViewport?: HostViewportPayload | null): number {
+  const hostHeight = normalizeViewportMetric(hostViewport?.height);
+  const localHeight = Math.max(
     1,
     Math.round(
       window.visualViewport?.height ||
@@ -139,10 +165,13 @@ function getViewportHeight(): number {
         document.documentElement.clientHeight,
     ),
   );
+
+  return hostHeight ? Math.min(hostHeight, localHeight) : localHeight;
 }
 
-function getViewportWidth(): number {
-  return Math.max(
+function getViewportWidth(hostViewport?: HostViewportPayload | null): number {
+  const hostWidth = normalizeViewportMetric(hostViewport?.width);
+  const localWidth = Math.max(
     1,
     Math.round(
       window.visualViewport?.width ||
@@ -150,13 +179,29 @@ function getViewportWidth(): number {
         document.documentElement.clientWidth,
     ),
   );
+
+  return hostWidth ? Math.min(hostWidth, localWidth) : localWidth;
 }
 
-function syncViewportHeight() {
-  const height = `${getViewportHeight()}px`;
-  const width = `${getViewportWidth()}px`;
-  const offsetTop = `${Math.max(0, Math.round(window.visualViewport?.offsetTop || 0))}px`;
-  const offsetLeft = `${Math.max(0, Math.round(window.visualViewport?.offsetLeft || 0))}px`;
+function getViewportOffset(
+  value: unknown,
+  fallbackValue: number | undefined,
+): string {
+  const normalizedValue = normalizeViewportOffset(value);
+  return `${Math.max(0, normalizedValue ?? Math.round(fallbackValue || 0))}px`;
+}
+
+function syncViewportHeight(hostViewport?: HostViewportPayload | null) {
+  const height = `${getViewportHeight(hostViewport)}px`;
+  const width = `${getViewportWidth(hostViewport)}px`;
+  const offsetTop = getViewportOffset(
+    hostViewport?.offsetTop,
+    window.visualViewport?.offsetTop,
+  );
+  const offsetLeft = getViewportOffset(
+    hostViewport?.offsetLeft,
+    window.visualViewport?.offsetLeft,
+  );
   document.documentElement.style.setProperty("--chat-viewport-height", height);
   document.documentElement.style.setProperty("--chat-viewport-width", width);
   document.documentElement.style.setProperty(
@@ -226,6 +271,7 @@ export function ChatContainer(props: ChatContainerProps) {
   const bootstrapToken = normalizeString(params.get("bootstrapToken"));
   const [bootstrapConfig, setBootstrapConfig] =
     useState<ChatBootstrapPayload | null>(null);
+  const hostViewportRef = useRef<HostViewportPayload | null>(null);
   const parentOrigin = useMemo(() => getParentOrigin(), []);
 
   const bootstrapProjectId = normalizeString(bootstrapConfig?.projectId);
@@ -407,6 +453,41 @@ export function ChatContainer(props: ChatContainerProps) {
       window.removeEventListener("message", handleBootstrapMessage);
     };
   }, [bootstrapToken, isBootstrapMode, parentOrigin]);
+
+  useEffect(() => {
+    if (!isBootstrapMode) {
+      return;
+    }
+
+    const handleViewportMessage = (event: MessageEvent) => {
+      if (parentOrigin !== "*" && event.origin !== parentOrigin) {
+        return;
+      }
+
+      const message =
+        event.data && typeof event.data === "object"
+          ? (event.data as Record<string, unknown>)
+          : null;
+      if (!message || message.type !== "webchat:viewport") {
+        return;
+      }
+
+      const payload =
+        message.payload && typeof message.payload === "object"
+          ? (message.payload as HostViewportPayload)
+          : message;
+      hostViewportRef.current = payload;
+      syncViewportHeight(payload);
+      window.requestAnimationFrame(() => syncViewportHeight(payload));
+      window.setTimeout(() => syncViewportHeight(payload), 80);
+    };
+
+    window.addEventListener("message", handleViewportMessage);
+
+    return () => {
+      window.removeEventListener("message", handleViewportMessage);
+    };
+  }, [isBootstrapMode, parentOrigin]);
 
   const tokensOverride = useMemo<Partial<AIChatThemeTokens>>(() => {
     const next: Partial<AIChatThemeTokens> = {};
@@ -699,22 +780,33 @@ export function ChatContainer(props: ChatContainerProps) {
     document.documentElement.classList.add("chat-viewport-locked");
     document.body.classList.add("chat-viewport-locked");
     app?.classList.add("chat-viewport-locked");
-    syncViewportHeight();
+    syncViewportHeight(hostViewportRef.current);
 
     const syncSoon = () => {
-      syncViewportHeight();
-      window.setTimeout(syncViewportHeight, 80);
-      window.setTimeout(syncViewportHeight, 260);
+      syncViewportHeight(hostViewportRef.current);
+      window.requestAnimationFrame(() => syncViewportHeight(hostViewportRef.current));
+      window.setTimeout(() => syncViewportHeight(hostViewportRef.current), 40);
+      window.setTimeout(() => syncViewportHeight(hostViewportRef.current), 120);
+      window.setTimeout(() => syncViewportHeight(hostViewportRef.current), 260);
+    };
+    const syncDuringKeyboardTransition = () => {
+      syncSoon();
+      window.setTimeout(syncSoon, 360);
+      window.setTimeout(syncSoon, 620);
     };
     const viewport = window.visualViewport;
     viewport?.addEventListener("resize", syncSoon);
     viewport?.addEventListener("scroll", syncSoon);
+    document.addEventListener("focusin", syncDuringKeyboardTransition);
+    document.addEventListener("focusout", syncDuringKeyboardTransition);
     window.addEventListener("resize", syncSoon);
     window.addEventListener("orientationchange", syncSoon);
 
     return () => {
       viewport?.removeEventListener("resize", syncSoon);
       viewport?.removeEventListener("scroll", syncSoon);
+      document.removeEventListener("focusin", syncDuringKeyboardTransition);
+      document.removeEventListener("focusout", syncDuringKeyboardTransition);
       window.removeEventListener("resize", syncSoon);
       window.removeEventListener("orientationchange", syncSoon);
       document.documentElement.classList.remove("chat-viewport-locked");
