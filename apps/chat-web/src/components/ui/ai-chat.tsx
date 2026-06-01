@@ -1,6 +1,13 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { ImagePlus, SendHorizontal, X } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  FormEvent,
+  PointerEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 export type AIChatThemeName =
   | "neon-blue"
@@ -315,6 +322,19 @@ export function AIChatCard({
     window.requestAnimationFrame(() => scrollMessagesToEnd("auto"));
     window.setTimeout(() => scrollMessagesToEnd("auto"), 80);
     window.setTimeout(() => scrollMessagesToEnd("auto"), 240);
+  };
+
+  const handleComposerPointerDown = (
+    event: PointerEvent<HTMLInputElement>,
+  ) => {
+    notifyComposerFocus();
+
+    if (document.activeElement === event.currentTarget) {
+      return;
+    }
+
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
   };
 
   useEffect(() => {
@@ -656,8 +676,7 @@ export function AIChatCard({
                   enterKeyHint="send"
                   inputMode="text"
                   spellCheck={true}
-                  onPointerDown={notifyComposerFocus}
-                  onTouchStart={notifyComposerFocus}
+                  onPointerDown={handleComposerPointerDown}
                   onFocus={notifyComposerFocus}
                   className="h-11 min-w-0 flex-1 rounded-xl border px-3 text-[16px] text-white outline-none placeholder:text-[#9EB8A8]"
                   style={{
