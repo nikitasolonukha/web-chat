@@ -137,6 +137,22 @@ function getParentOrigin(): string {
   }
 }
 
+function getInitialHostViewport(params: URLSearchParams): HostViewportPayload | null {
+  const height = normalizeViewportMetric(params.get("hostViewportHeight"));
+  const width = normalizeViewportMetric(params.get("hostViewportWidth"));
+
+  if (!height && !width) {
+    return null;
+  }
+
+  return {
+    height: height ?? undefined,
+    width: width ?? undefined,
+    offsetTop: 0,
+    offsetLeft: 0,
+  };
+}
+
 function normalizeViewportMetric(value: unknown): number | null {
   const parsedValue = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(parsedValue) || parsedValue <= 0) {
@@ -271,7 +287,9 @@ export function ChatContainer(props: ChatContainerProps) {
   const bootstrapToken = normalizeString(params.get("bootstrapToken"));
   const [bootstrapConfig, setBootstrapConfig] =
     useState<ChatBootstrapPayload | null>(null);
-  const hostViewportRef = useRef<HostViewportPayload | null>(null);
+  const hostViewportRef = useRef<HostViewportPayload | null>(
+    getInitialHostViewport(params),
+  );
   const parentOrigin = useMemo(() => getParentOrigin(), []);
 
   const bootstrapProjectId = normalizeString(bootstrapConfig?.projectId);

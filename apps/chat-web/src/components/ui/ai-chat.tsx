@@ -218,6 +218,14 @@ function typingDotsStyle(delayMs: number): Record<string, string | number> {
   };
 }
 
+function getParentOrigin(): string {
+  try {
+    return document.referrer ? new URL(document.referrer).origin : "*";
+  } catch {
+    return "*";
+  }
+}
+
 export function AIChatCard({
   messages,
   onSend,
@@ -246,6 +254,7 @@ export function AIChatCard({
   const submitLockRef = useRef(false);
   const sending = isSending;
   const isPlainLayout = layout === "plain";
+  const parentOrigin = useMemo(() => getParentOrigin(), []);
 
   const tokens = useMemo(
     () => ({ ...AI_CHAT_THEMES[theme], ...tokensOverride }),
@@ -294,6 +303,18 @@ export function AIChatCard({
       messageInputRef.current?.focus({ preventScroll: true });
       scrollMessagesToEnd("auto");
     }, 0);
+  };
+
+  const notifyComposerFocus = () => {
+    window.parent?.postMessage(
+      {
+        type: "webchat:composer-focus",
+      },
+      parentOrigin,
+    );
+    window.requestAnimationFrame(() => scrollMessagesToEnd("auto"));
+    window.setTimeout(() => scrollMessagesToEnd("auto"), 80);
+    window.setTimeout(() => scrollMessagesToEnd("auto"), 240);
   };
 
   useEffect(() => {
@@ -635,6 +656,9 @@ export function AIChatCard({
                   enterKeyHint="send"
                   inputMode="text"
                   spellCheck={true}
+                  onPointerDown={notifyComposerFocus}
+                  onTouchStart={notifyComposerFocus}
+                  onFocus={notifyComposerFocus}
                   className="h-11 min-w-0 flex-1 rounded-xl border px-3 text-[16px] text-white outline-none placeholder:text-[#9EB8A8]"
                   style={{
                     background: isQickCashTheme
