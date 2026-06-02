@@ -405,7 +405,7 @@ export function AIChatCard({
   return (
     <div
       ref={rootRef}
-      className={`flex w-full min-h-0 flex-col overflow-hidden ${fitViewport ? "" : "h-full"} ${isPlainLayout ? "px-3 pb-4 pt-2" : "mx-auto max-w-[760px] p-2"} ${className || ""}`}
+      className={`flex w-full min-h-0 flex-col overflow-hidden ${fitViewport ? "" : "h-full"} ${isPlainLayout ? "px-3 pb-2 pt-2" : "mx-auto max-w-[760px] p-2"} ${className || ""}`}
       style={{
         background: "transparent",
         height: fitViewport ? "var(--chat-viewport-height, 100dvh)" : "100%",
@@ -593,7 +593,7 @@ export function AIChatCard({
               data-1p-ignore="true"
               data-form-type="other"
               data-lpignore="true"
-              className={`border p-2 ${isQickCashTheme ? "rounded-[26px]" : "rounded-[18px]"}`}
+              className={`border p-1.5 ${isQickCashTheme ? "rounded-[24px]" : "rounded-[18px]"}`}
               style={{
                 background: isQickCashTheme
                   ? "linear-gradient(180deg, #1C2621, #18211D)"
@@ -610,6 +610,7 @@ export function AIChatCard({
                 accept="image/*"
                 className="hidden"
                 tabIndex={-1}
+                aria-hidden="true"
                 onChange={(event) => {
                   const nextFile = event.target.files?.[0] || null;
                   setSelectedFile(nextFile);
@@ -652,7 +653,7 @@ export function AIChatCard({
                 </div>
               ) : null}
               <div
-                className={`flex items-center gap-2 border p-1.5 ${isQickCashTheme ? "rounded-[22px]" : "rounded-[14px]"}`}
+                className={`flex items-center gap-1.5 border p-1.5 ${isQickCashTheme ? "rounded-[22px]" : "rounded-[14px]"}`}
                 style={{
                   borderColor: isQickCashTheme
                     ? "#2D3530"
@@ -660,42 +661,13 @@ export function AIChatCard({
                   background: isQickCashTheme ? "#121714" : "transparent",
                 }}
               >
-                <input
-                  ref={messageInputRef}
-                  type="text"
-                  name="webchat-message"
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  placeholder={resolvedPlaceholder}
-                  autoCapitalize="sentences"
-                  autoComplete="off"
-                  autoCorrect="on"
-                  data-1p-ignore="true"
-                  data-form-type="other"
-                  data-lpignore="true"
-                  enterKeyHint="send"
-                  inputMode="text"
-                  spellCheck={true}
-                  onPointerDown={handleComposerPointerDown}
-                  onFocus={notifyComposerFocus}
-                  className="h-11 min-w-0 flex-1 rounded-xl border px-3 text-[16px] text-white outline-none placeholder:text-[#9EB8A8]"
-                  style={{
-                    background: isQickCashTheme
-                      ? "#121714"
-                      : `${tokens.shellBg}f2`,
-                    borderColor: isQickCashTheme
-                      ? "#2D3530"
-                      : `${tokens.inputBorder}d9`,
-                    color: isQickCashTheme ? "#FFFFFF" : "#e2e8f0",
-                    boxShadow: `0 0 0 0 ${tokens.inputFocusRing}`,
-                  }}
-                />
                 <button
                   type="button"
                   onClick={openFilePicker}
                   disabled={sending}
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition hover:brightness-[1.04] disabled:cursor-not-allowed disabled:opacity-60"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition hover:brightness-[1.04] disabled:cursor-not-allowed disabled:opacity-60"
                   aria-label="Attach photo"
+                  title="Attach photo"
                   style={{
                     background: isQickCashTheme
                       ? "#121714"
@@ -708,10 +680,44 @@ export function AIChatCard({
                 >
                   <ImagePlus size={16} />
                 </button>
+                <input
+                  ref={messageInputRef}
+                  type="text"
+                  name="webchat-message"
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  placeholder={resolvedPlaceholder}
+                  autoCapitalize="sentences"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  data-1p-ignore="true"
+                  data-form-type="other"
+                  data-lpignore="true"
+                  data-webchat-composer="true"
+                  enterKeyHint="send"
+                  inputMode="text"
+                  aria-autocomplete="none"
+                  spellCheck={false}
+                  onPointerDown={handleComposerPointerDown}
+                  onFocus={notifyComposerFocus}
+                  className="h-10 min-w-0 flex-1 appearance-none rounded-xl border px-3 text-[16px] text-white outline-none placeholder:text-[#9EB8A8]"
+                  style={{
+                    background: isQickCashTheme
+                      ? "#121714"
+                      : `${tokens.shellBg}f2`,
+                    borderColor: isQickCashTheme
+                      ? "#2D3530"
+                      : `${tokens.inputBorder}d9`,
+                    color: isQickCashTheme ? "#FFFFFF" : "#e2e8f0",
+                    boxShadow: `0 0 0 0 ${tokens.inputFocusRing}`,
+                  }}
+                />
                 <button
                   type="submit"
                   disabled={sending || !canSubmit}
-                  className="inline-flex h-11 min-w-[112px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition hover:brightness-[1.02] disabled:cursor-not-allowed disabled:opacity-60"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition hover:brightness-[1.02] disabled:cursor-not-allowed disabled:opacity-60"
+                  aria-label={resolvedSendLabel}
+                  title={resolvedSendLabel}
                   style={{
                     background: isQickCashTheme
                       ? "#38E07A"
@@ -723,12 +729,9 @@ export function AIChatCard({
                     border: `1px solid ${
                       isQickCashTheme ? "#38E07A" : tokens.sendButtonBg
                     }`,
-                    fontFamily: "Inter, sans-serif",
-                    letterSpacing: "0",
                   }}
                 >
-                  {resolvedSendLabel}
-                  <SendHorizontal size={14} />
+                  <SendHorizontal size={17} />
                 </button>
               </div>
             </form>
