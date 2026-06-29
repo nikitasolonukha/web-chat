@@ -84,6 +84,189 @@ function webchatErrorResponse(request: Request, env: Env, status: number, code: 
   );
 }
 
+function jsonCorsResponse(request: Request, env: Env, obj: unknown, status = 200): Response {
+  return new Response(JSON.stringify(obj, null, 2), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      ...getWebchatCorsHeaders(request, env),
+    },
+  });
+}
+
+function htmlCorsResponse(request: Request, env: Env, html: string, status = 200): Response {
+  return new Response(html, {
+    status,
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      ...getWebchatCorsHeaders(request, env),
+    },
+  });
+}
+
+function renderSwaggerUiHtml(specUrl: string): string {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Web Chat Worker API</title>
+    <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
+    <style>
+      body { margin: 0; background: #f5f7fb; }
+      #swagger-ui { max-width: 1200px; margin: 0 auto; }
+    </style>
+  </head>
+  <body>
+    <div id="swagger-ui"></div>
+    <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+    <script>
+      window.ui = SwaggerUIBundle({
+        url: "${specUrl}",
+        dom_id: "#swagger-ui"
+      });
+    </script>
+  </body>
+</html>`;
+}
+
+function buildOpenApiDocument(origin: string) {
+  return {
+    openapi: '3.0.3',
+    info: {
+      title: 'Web Chat Worker API',
+      version: '0.2.0',
+      description: 'Support chat worker for Telegram webhook handling, lead ingest, and webchat flows.',
+    },
+    servers: [{ url: origin }],
+    tags: [
+      { name: 'Diagnostics', description: 'Health and documentation routes' },
+      { name: 'Telegram', description: 'Telegram webhook entrypoint' },
+      { name: 'Leads', description: 'Lead ingestion routes' },
+      { name: 'Chat', description: 'Webchat runtime routes' },
+    ],
+    paths: {
+      '/health': {
+        get: {
+          tags: ['Diagnostics'],
+          summary: 'Lightweight health check',
+          responses: {
+            '200': { description: 'Worker is ready' },
+          },
+        },
+      },
+      '/openapi.json': {
+        get: {
+          tags: ['Diagnostics'],
+          summary: 'OpenAPI document',
+          responses: {
+            '200': { description: 'OpenAPI JSON' },
+          },
+        },
+      },
+      '/swagger': {
+        get: {
+          tags: ['Diagnostics'],
+          summary: 'Swagger UI',
+          responses: {
+            '200': { description: 'Swagger UI HTML' },
+          },
+        },
+      },
+      '/webhook': {
+        post: {
+          tags: ['Telegram'],
+          summary: 'Receive Telegram webhook updates',
+          responses: {
+            '200': { description: 'Webhook accepted' },
+          },
+        },
+      },
+      '/ingest': {
+        post: {
+          tags: ['Leads'],
+          summary: 'Ingest leads payload',
+          responses: {
+            '200': { description: 'Leads processed' },
+          },
+        },
+      },
+      '/api/leads/ingest': {
+        post: {
+          tags: ['Leads'],
+          summary: 'Alias for lead ingest',
+          responses: {
+            '200': { description: 'Leads processed' },
+          },
+        },
+      },
+      '/api/leads/ingest-anon': {
+        post: {
+          tags: ['Leads'],
+          summary: 'Anonymous lead ingest',
+          responses: {
+            '200': { description: 'Leads processed' },
+          },
+        },
+      },
+      '/ask': {
+        post: {
+          tags: ['Chat'],
+          summary: 'Ask support assistant',
+          responses: {
+            '200': { description: 'Assistant response' },
+          },
+        },
+      },
+      '/api/webchat/config': {
+        get: {
+          tags: ['Chat'],
+          summary: 'Get webchat public config',
+          responses: {
+            '200': { description: 'Webchat config' },
+          },
+        },
+      },
+      '/api/webchat/init': {
+        post: {
+          tags: ['Chat'],
+          summary: 'Initialize a webchat session',
+          responses: {
+            '200': { description: 'Session initialized' },
+          },
+        },
+      },
+      '/api/webchat/messages': {
+        get: {
+          tags: ['Chat'],
+          summary: 'Read message history',
+          responses: {
+            '200': { description: 'Messages payload' },
+          },
+        },
+      },
+      '/api/webchat/send': {
+        post: {
+          tags: ['Chat'],
+          summary: 'Send a chat message',
+          responses: {
+            '200': { description: 'Message accepted' },
+          },
+        },
+      },
+      '/api/webchat/stream': {
+        get: {
+          tags: ['Chat'],
+          summary: 'Open support stream',
+          responses: {
+            '200': { description: 'Streaming response' },
+          },
+        },
+      },
+    },
+  };
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -91,6 +274,14 @@ export default {
     // webchat CORS preflight
     if (url.pathname.startsWith('/api/webchat/') && request.method === 'OPTIONS') {
       return handleWebchatOptions(request, env);
+    }
+
+    if (url.pathname === '/openapi.json' && request.method === 'GET') {
+      return jsonCorsResponse(request, env, buildOpenApiDocument(url.origin));
+    }
+
+    if (url.pathname === '/swagger' && request.method === 'GET') {
+      return htmlCorsResponse(request, env, renderSwaggerUiHtml(`${url.origin}/openapi.json`));
     }
 
     // 1) health
